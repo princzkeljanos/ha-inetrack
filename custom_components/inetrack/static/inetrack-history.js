@@ -7,7 +7,7 @@
  * stops and hover tooltips. Data comes from the inetrack.get_trips action.
  */
 
-const VERSION = "0.2.0b1";
+const VERSION = "0.2.0b2";
 const DOMAIN = "inetrack";
 const MAX_POINTS = 3000;
 const DETAIL_POINTS = 6000;
@@ -392,6 +392,279 @@ function ensureHaMap(hass, entityId) {
   return haMapPromise;
 }
 
+// <ha-map> draws with MapLibre (vector tiles, Home Assistant 2026.12 and later) or with
+// Leaflet (older versions, and when the browser has no WebGL). The view draws its route,
+// stops and hover marker through a small "surface" with the same methods for both.
+// Coordinates are [lat, lng]; zoom levels are Leaflet's (256 px tiles).
+
+/** The drawing library behind an <ha-map>, once its map is ready. */
+function mapEngineOf(haMap) {
+  const engine = haMap?._engine;
+  if (engine?._map && engine._maplibre?.Marker) return { kind: "maplibre", map: engine._map, lib: engine._maplibre };
+  const lmap = engine?.leafletMap || haMap?.leafletMap;
+  const L = engine?.Leaflet || haMap?.Leaflet;
+  if (lmap && L) return { kind: "leaflet", map: lmap, lib: L };
+  return null;
+}
+
+/** Pixel position of a point in the whole world at a zoom level (Web Mercator, 256 px tiles). */
+function worldPx([lat, lng], zoom) {
+  const scale = 256 * 2 ** zoom;
+  const sin = Math.sin((Math.max(-85.05, Math.min(85.05, lat)) * Math.PI) / 180);
+  return { x: (scale * (lng + 180)) / 360, y: scale * (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) };
+}
+
+/** Styles added to <ha-map>'s shadow root, where MapLibre's popups live. */
+const MAP_STYLE = `
+  .inetrack-tip { pointer-events: none; }
+  .inetrack-tip .maplibregl-popup-content { padding: 6px 8px; border-radius: 4px; background: #fff; color: #222;
+    font: 12px/1.4 var(--ha-font-family-body, Roboto, sans-serif); box-shadow: 0 1px 3px rgba(0,0,0,.4); }
+`;
+
+class LeafletSurface {
+  constructor(map, L, on) {
+    this.map = map;
+    this.L = L;
+    this._renderer = L.canvas({ padding: 0.5 });
+    this._route = L.layerGroup().addTo(map);
+    this._selection = L.layerGroup().addTo(map);
+    this._markers = L.layerGroup().addTo(map);
+    this._hover = L.layerGroup().addTo(map);
+    this._lines = [];
+    let frame = 0;
+    map.on("mousemove", (ev) => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => on.move([ev.latlng.lat, ev.latlng.lng]));
+    });
+    // Leaflet's canvas renderer swallows the map's own "mouseout".
+    map.getContainer().addEventListener("mouseleave", () => {
+      cancelAnimationFrame(frame);
+      on.leave();
+    });
+    map.on("click", (ev) => on.click([ev.latlng.lat, ev.latlng.lng]));
+    map.on("zoomend", () => on.zoom());
+    map.on("unload", () => on.gone());
+  }
+
+  get container() { return this.map.getContainer(); }
+  zoom() { return this.map.getZoom(); }
+  invalidate() { this.map.invalidateSize(); }
+  setView(latlng, zoom) { this.map.setView(latlng, zoom); }
+  panTo(latlng) { this.map.panTo(latlng); }
+  contains(latlng) { return this.map.getBounds().contains(latlng); }
+  setCursor(pointer) { this.map.getContainer().style.cursor = pointer ? "pointer" : ""; }
+
+  fit(points, { padding = 28, maxZoom = 16, animate = true } = {}) {
+    this.map.fitBounds(this.L.latLngBounds(points), { padding: [padding, padding], maxZoom, animate });
+  }
+
+  setRoute(lines) {
+    this._route.clearLayers();
+    this._lines = lines.map((line) => ({
+      seg: line.seg,
+      layer: this.L.polyline(line.coords, {
+        color: line.color, weight: line.width, opacity: 0.9, dashArray: line.dashed ? "6 6" : null,
+        renderer: this._renderer, interactive: false, lineCap: "round", lineJoin: "round",
+      }).addTo(this._route),
+    }));
+  }
+
+  dimRoute(selected) {
+    for (const { seg, layer } of this._lines) layer.setStyle({ opacity: selected == null || seg === selected ? 0.9 : 0.25 });
+  }
+
+  setSelection(coords) {
+    this._selection.clearLayers();
+    if (!coords?.length) return;
+    const options = { renderer: this._renderer, interactive: false, lineCap: "round", lineJoin: "round" };
+    this.L.polyline(coords, { ...options, color: "#fff", weight: 9, opacity: 0.9 }).addTo(this._selection);
+    this.L.polyline(coords, { ...options, color: SELECT_COLOR, weight: 5, opacity: 1 }).addTo(this._selection);
+  }
+
+  setMarkers(markers) {
+    this._markers.clearLayers();
+    for (const item of markers) {
+      const icon = this.L.divIcon({ html: item.html, className: "", iconSize: item.size, iconAnchor: item.anchor });
+      const marker = this.L.marker(item.latlng, { icon, zIndexOffset: item.z ? 1000 : 0, keyboard: false, interactive: Boolean(item.tip || item.onClick) });
+      if (item.tip) marker.bindTooltip(item.tip, { direction: "top", offset: item.tipOffset });
+      if (item.onClick) {
+        marker.on("click", (ev) => {
+          this.L.DomEvent.stopPropagation(ev); // not also a click on the route below
+          item.onClick();
+        });
+      }
+      marker.addTo(this._markers);
+    }
+  }
+
+  setHover(latlng, html) {
+    this._hover.clearLayers();
+    if (!latlng) return;
+    this.L.circleMarker(latlng, { radius: 7, color: "#fff", weight: 3, fillColor: SELECT_COLOR, fillOpacity: 1, interactive: false, renderer: this._renderer })
+      .bindTooltip(html, { permanent: true, direction: "top", offset: [0, -8] })
+      .addTo(this._hover)
+      .openTooltip();
+  }
+}
+
+const ROUTE_SOURCE = "inetrack-route";
+const SELECTION_SOURCE = "inetrack-selection";
+
+class MapLibreSurface {
+  constructor(map, lib, on) {
+    this.map = map;
+    this.lib = lib;
+    this._lines = [];
+    this._dim = null;
+    this._selection = null;
+    this._markers = [];
+    this._tip = null;
+    this._markerClick = 0;
+    const dot = document.createElement("div");
+    dot.style.cssText = `width:14px;height:14px;box-sizing:border-box;border-radius:50%;background:${SELECT_COLOR};border:3px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.4);pointer-events:none`;
+    this._hoverDot = new lib.Marker({ element: dot });
+    this._hoverTip = this._popup([0, -9]);
+    let frame = 0;
+    map.on("mousemove", (ev) => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => on.move([ev.lngLat.lat, ev.lngLat.lng]));
+    });
+    map.getContainer().addEventListener("mouseleave", () => {
+      cancelAnimationFrame(frame);
+      on.leave();
+    });
+    map.on("click", (ev) => {
+      if (Date.now() - this._markerClick > 300) on.click([ev.lngLat.lat, ev.lngLat.lng]);
+    });
+    map.on("zoomend", () => on.zoom());
+    // A new style (e.g. after switching between light and dark) drops our layers.
+    map.on("styledata", () => this._addLayers());
+    map.on("remove", () => on.gone());
+    this._addLayers();
+  }
+
+  get container() { return this.map.getContainer(); }
+  zoom() { return this.map.getZoom() + 1; } // MapLibre's tiles are 512 px
+  invalidate() { this.map.resize(); }
+  setView([lat, lng], zoom) { this.map.easeTo({ center: [lng, lat], zoom: zoom - 1, duration: 400 }); }
+  panTo([lat, lng]) { this.map.panTo([lng, lat]); }
+  contains([lat, lng]) { return this.map.getBounds().contains([lng, lat]); }
+  setCursor(pointer) { this.map.getCanvas().style.cursor = pointer ? "pointer" : ""; }
+
+  fit(points, { padding = 28, maxZoom = 16, animate = true } = {}) {
+    const bounds = new this.lib.LngLatBounds();
+    for (const [lat, lng] of points) bounds.extend([lng, lat]);
+    const { clientWidth, clientHeight } = this.container;
+    const pad = Math.max(0, Math.min(padding, clientWidth / 2 - 10, clientHeight / 2 - 10));
+    this.map.fitBounds(bounds, { padding: pad, maxZoom: maxZoom - 1, duration: animate ? 500 : 0 });
+  }
+
+  setRoute(lines) {
+    this._lines = lines;
+    this._setData(ROUTE_SOURCE, this._routeData());
+  }
+
+  dimRoute(selected) {
+    this._dim = selected;
+    this._setData(ROUTE_SOURCE, this._routeData());
+  }
+
+  setSelection(coords) {
+    this._selection = coords?.length ? coords : null;
+    this._setData(SELECTION_SOURCE, this._selectionData());
+  }
+
+  setMarkers(markers) {
+    for (const marker of this._markers) marker.remove();
+    this._showTip(null);
+    this._markers = markers.map((item) => {
+      const el = document.createElement("div");
+      el.style.cssText = `width:${item.size[0]}px;height:${item.size[1]}px;z-index:${item.z ? 2 : 1};cursor:${item.onClick ? "pointer" : "default"}`;
+      el.innerHTML = item.html;
+      if (item.tip) {
+        el.addEventListener("mouseenter", () => this._showTip(item));
+        el.addEventListener("mouseleave", () => this._showTip(null));
+      }
+      if (item.onClick) {
+        el.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          this._markerClick = Date.now(); // not also a click on the route below
+          item.onClick();
+        });
+      }
+      return new this.lib.Marker({ element: el, anchor: "top-left", offset: [-item.anchor[0], -item.anchor[1]] })
+        .setLngLat([item.latlng[1], item.latlng[0]])
+        .addTo(this.map);
+    });
+  }
+
+  setHover(latlng, html) {
+    if (!latlng) {
+      this._hoverDot.remove();
+      this._hoverTip.remove();
+      return;
+    }
+    const lngLat = [latlng[1], latlng[0]];
+    this._hoverDot.setLngLat(lngLat).addTo(this.map);
+    this._hoverTip.setLngLat(lngLat).setHTML(html).addTo(this.map);
+  }
+
+  _popup(offset) {
+    return new this.lib.Popup({
+      closeButton: false, closeOnClick: false, closeOnMove: false, focusAfterOpen: false,
+      anchor: "bottom", offset, className: "inetrack-tip", maxWidth: "300px",
+    });
+  }
+
+  _showTip(item) {
+    this._tip?.remove();
+    this._tip = item ? this._popup(item.tipOffset).setLngLat([item.latlng[1], item.latlng[0]]).setHTML(item.tip).addTo(this.map) : null;
+  }
+
+  _routeData() {
+    const dim = this._dim;
+    return {
+      type: "FeatureCollection",
+      features: this._lines.map((line) => ({
+        type: "Feature",
+        properties: { color: line.color, width: line.width, dashed: Boolean(line.dashed), opacity: dim == null || line.seg === dim ? 0.9 : 0.25 },
+        geometry: { type: "LineString", coordinates: line.coords.map(([lat, lng]) => [lng, lat]) },
+      })),
+    };
+  }
+
+  _selectionData() {
+    const coords = this._selection;
+    const features = coords ? [{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: coords.map(([lat, lng]) => [lng, lat]) } }] : [];
+    return { type: "FeatureCollection", features };
+  }
+
+  _setData(id, data) {
+    const source = this.map.getSource(id);
+    if (source) source.setData(data);
+    else this._addLayers();
+  }
+
+  _addLayers() {
+    const map = this.map;
+    const round = { "line-cap": "round", "line-join": "round" };
+    const line = { "line-color": ["get", "color"], "line-width": ["get", "width"], "line-opacity": ["get", "opacity"] };
+    try {
+      if (!map.getSource(ROUTE_SOURCE)) map.addSource(ROUTE_SOURCE, { type: "geojson", data: this._routeData() });
+      if (!map.getSource(SELECTION_SOURCE)) map.addSource(SELECTION_SOURCE, { type: "geojson", data: this._selectionData() });
+      const layers = [
+        { id: "inetrack-route", type: "line", source: ROUTE_SOURCE, filter: ["!", ["get", "dashed"]], layout: round, paint: line },
+        { id: "inetrack-route-dashed", type: "line", source: ROUTE_SOURCE, filter: ["get", "dashed"], paint: { ...line, "line-dasharray": [3, 3] } },
+        { id: "inetrack-selection-casing", type: "line", source: SELECTION_SOURCE, layout: round, paint: { "line-color": "#fff", "line-width": 9, "line-opacity": 0.9 } },
+        { id: "inetrack-selection", type: "line", source: SELECTION_SOURCE, layout: round, paint: { "line-color": SELECT_COLOR, "line-width": 5 } },
+      ];
+      for (const layer of layers) if (!map.getLayer(layer.id)) map.addLayer(layer);
+    } catch (err) {
+      // The style is still loading; its "styledata" event brings us back here.
+    }
+  }
+}
+
 function haversineKm(a, b) {
   const rad = Math.PI / 180;
   const dLat = (b[0] - a[0]) * rad;
@@ -549,11 +822,21 @@ class InetrackHistoryView extends HTMLElement {
     this._resize = new ResizeObserver(() => this._onResize());
     this._resize.observe(this);
     if (this.$mapwrap) this._resize.observe(this.$mapwrap);
+    // A period that includes now (today, this week, ...) keeps itself up to date.
+    this._timer = setInterval(() => this._refreshLive(), LIVE_CACHE_MS);
   }
 
   disconnectedCallback() {
     this._resize?.disconnect();
     this._resize = undefined;
+    clearInterval(this._timer);
+  }
+
+  _refreshLive() {
+    const range = this._range;
+    const now = Date.now();
+    if (!range || !this._data || document.hidden || this._loading || !(range.start <= now && now < range.end)) return;
+    this._load({ refresh: true });
   }
 
   // --- Setup ---
@@ -579,10 +862,8 @@ class InetrackHistoryView extends HTMLElement {
     const tz = this._fmt.tz;
     this._data = null;
     this._range = null;
-    this.L = null; // map drawing waits for the new map
-    this.lmap = null;
+    this._surface = null; // map drawing waits for the new map
     this._haMap = null;
-    this._routeLines = null;
     this._today = dateOf(Date.now(), tz);
     const trackers = this._trackers();
     this._trackersKey = trackers.map((t) => t.id + t.name).join();
@@ -664,8 +945,8 @@ class InetrackHistoryView extends HTMLElement {
       this._narrow = narrow;
       this.$root?.classList.toggle("narrow", narrow);
     }
-    if (this.lmap) {
-      this.lmap.invalidateSize();
+    if (this._surface) {
+      this._surface.invalidate();
       // Keep the whole route in view until the user moves the map themselves.
       if (this._data && !this._userMoved) this._fit();
     }
@@ -685,32 +966,54 @@ class InetrackHistoryView extends HTMLElement {
     map.entities = this._liveEntities();
     this.$map.appendChild(map);
     this._haMap = map;
-    for (let waited = 0; !map.leafletMap && waited < 15_000; waited += 50) await sleep(50);
-    if (token !== this._mapToken) return;
-    if (!map.leafletMap || !map.Leaflet) return this._showMessage(tr(this._hass, "map_unavailable"));
-    this.L = map.Leaflet;
-    this.lmap = map.leafletMap;
-    this.lmap.invalidateSize();
-    for (const type of ["wheel", "mousedown", "touchstart", "keydown", "dblclick"]) {
-      this.lmap.getContainer().addEventListener(type, () => { this._userMoved = true; }, { passive: true });
+    await this._attachSurface(map, token);
+  }
+
+  /** Wait for the map's drawing library, then draw through it (again if HA replaces it). */
+  async _attachSurface(map, token, previous = null) {
+    let engine = null;
+    for (let waited = 0; waited < 15_000 && token === this._mapToken; waited += 50) {
+      engine = mapEngineOf(map);
+      if (engine && engine.map !== previous) break;
+      engine = null;
+      await sleep(50);
     }
-    this._renderer = this.L.canvas({ padding: 0.5 });
-    this._routeLayer = this.L.layerGroup().addTo(this.lmap);
-    this._selLayer = this.L.layerGroup().addTo(this.lmap);
-    this._stopLayer = this.L.layerGroup().addTo(this.lmap);
-    this._hoverLayer = this.L.layerGroup().addTo(this.lmap);
-    let frame = 0;
-    this.lmap.on("mousemove", (ev) => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => this._onMapMove(ev));
-    });
-    // Leaflet's canvas renderer swallows the map's own "mouseout".
-    this.lmap.getContainer().addEventListener("mouseleave", () => {
-      cancelAnimationFrame(frame);
-      this._setHover(null);
-    });
-    this.lmap.on("click", (ev) => this._onMapClick(ev));
-    this.lmap.on("zoomend", () => { this._projected = null; this._drawStops(); });
+    if (token !== this._mapToken) return;
+    if (!engine) return this._showMessage(tr(this._hass, "map_unavailable"));
+    if (map.shadowRoot && !map.shadowRoot.querySelector("style[data-inetrack]")) {
+      const style = document.createElement("style");
+      style.dataset.inetrack = "";
+      style.textContent = MAP_STYLE;
+      map.shadowRoot.appendChild(style);
+    }
+    let surface;
+    const on = {
+      move: (latlng) => this._onMapMove(latlng),
+      leave: () => {
+        surface.setCursor(false);
+        this._setHover(null);
+      },
+      click: (latlng) => this._onMapClick(latlng),
+      zoom: () => {
+        this._projected = null;
+        this._drawStops();
+      },
+      gone: () => {
+        // Home Assistant replaced its map, e.g. fell back from MapLibre to Leaflet.
+        if (this._surface !== surface) return;
+        this._surface = null;
+        setTimeout(() => {
+          if (token === this._mapToken && map.isConnected) this._attachSurface(map, token, engine.map);
+        });
+      },
+    };
+    surface = engine.kind === "maplibre" ? new MapLibreSurface(engine.map, engine.lib, on) : new LeafletSurface(engine.map, engine.lib, on);
+    this._surface = surface;
+    if (this.$message.textContent === tr(this._hass, "map_unavailable")) this._showMessage("");
+    surface.invalidate();
+    for (const type of ["wheel", "mousedown", "touchstart", "keydown", "dblclick"]) {
+      surface.container.addEventListener(type, () => { this._userMoved = true; }, { passive: true });
+    }
     if (this._data) this._drawMap(true);
   }
 
@@ -726,23 +1029,29 @@ class InetrackHistoryView extends HTMLElement {
 
   // --- Data ---
 
-  async _load() {
+  /** Load the shown period; `refresh` updates it in place (no spinner, selection kept). */
+  async _load({ refresh = false } = {}) {
     if (!this._entity) return;
     const tz = this._fmt.tz;
-    this._range = periodRange(this._period, tz);
-    if (this._haMap) this._haMap.entities = this._liveEntities();
-    this._renderToolbar();
+    if (!refresh) {
+      this._range = periodRange(this._period, tz);
+      if (this._haMap) this._haMap.entities = this._liveEntities();
+      this._renderToolbar();
+    }
     const range = this._range;
     const key = `${this._entity}|${range.start}|${range.end}`;
     const cached = this._cache.get(key);
-    if (cached && (cached.final || Date.now() - cached.at < LIVE_CACHE_MS)) {
-      this._setData(cached.data);
+    if (!refresh && cached && (cached.final || Date.now() - cached.at < LIVE_CACHE_MS)) {
+      this._setData(cached.data, { at: cached.at });
       return;
     }
     const token = ++this._loadToken;
-    this.$overlay.querySelector("span").textContent = tr(this._hass, "loading");
-    this.$overlay.classList.add("on");
-    this._showMessage("");
+    this._loading = true;
+    if (!refresh) {
+      this.$overlay.querySelector("span").textContent = tr(this._hass, "loading");
+      this.$overlay.classList.add("on");
+      this._showMessage("");
+    }
     try {
       const result = await this._hass.callWS({
         type: "call_service",
@@ -758,24 +1067,31 @@ class InetrackHistoryView extends HTMLElement {
       });
       if (token !== this._loadToken) return;
       const data = result.response;
-      this._cache.set(key, { data, at: Date.now(), final: range.end < Date.now() - FINAL_AFTER_MS });
-      this._setData(data);
+      const at = Date.now();
+      this._cache.set(key, { data, at, final: range.end < at - FINAL_AFTER_MS });
+      this._setData(data, { at, refresh });
     } catch (err) {
-      if (token !== this._loadToken) return;
+      if (token !== this._loadToken || refresh) return; // a failed refresh keeps what is shown
       this._data = null;
       this._showMessage(tr(this._hass, "error", { e: err?.message || String(err) }));
       this._renderAll();
     } finally {
-      if (token === this._loadToken) this.$overlay.classList.remove("on");
+      if (token === this._loadToken) {
+        this._loading = false;
+        this.$overlay.classList.remove("on");
+      }
     }
   }
 
-  _setData(data) {
+  _setData(data, { at = Date.now(), refresh = false } = {}) {
+    const keep = refresh && (data.segments || []).some((s) => s.id === this._selected) ? this._selected : null;
+    const scroll = refresh ? this.$side.scrollTop : 0;
     this._data = data;
-    this._selected = null;
+    this._dataAt = at; // "now" for this answer: nothing is known after it
+    this._selected = keep;
     this._hover = null;
     this._detailFor = null;
-    this._expanded.clear();
+    if (!refresh) this._expanded.clear();
     // Flat, time-ordered route points for hover and chart sync.
     const flat = [];
     for (const route of data.route || []) {
@@ -792,7 +1108,12 @@ class InetrackHistoryView extends HTMLElement {
     this._projected = null;
     this._segById = new Map((data.segments || []).map((s) => [s.id, s]));
     this._renderAll();
-    this._drawMap(true);
+    if (refresh) {
+      this.$side.scrollTop = scroll;
+      this._markSelection(false);
+    }
+    // A refresh keeps the map where the user moved it.
+    this._drawMap(!refresh || !this._userMoved);
   }
 
   _renderAll() {
@@ -1082,116 +1403,106 @@ class InetrackHistoryView extends HTMLElement {
   // --- Map drawing ---
 
   _drawMap(fit) {
-    if (!this.L || !this._routeLayer) return;
-    const L = this.L;
-    this._routeLayer.clearLayers();
-    this._selLayer.clearLayers();
-    this._hoverLayer.clearLayers();
-    this._routeLines = new Map();
+    const surface = this._surface;
+    if (!surface) return;
     const data = this._data;
-    if (!data) return this._drawStops();
-    const byColor = this._config.color_by_speed !== false;
-    const routed = new Set();
-    for (const route of data.route || []) {
-      const lines = this._polylines(route.points, byColor);
-      lines.forEach((line) => line.addTo(this._routeLayer));
-      this._routeLines.set(route.segment, lines);
-      routed.add(route.segment);
+    const lines = [];
+    if (data) {
+      const byColor = this._config.color_by_speed !== false;
+      const routed = new Set();
+      for (const route of data.route || []) {
+        lines.push(...this._routeRuns(route.segment, route.points, byColor));
+        routed.add(route.segment);
+      }
+      for (const seg of data.segments || []) {
+        if (seg.kind !== "drive" || routed.has(seg.id) || !seg.from || !seg.to) continue;
+        lines.push({ seg: seg.id, coords: [seg.from, seg.to], color: "#9e9e9e", width: 2, dashed: true });
+      }
     }
-    for (const seg of data.segments || []) {
-      if (seg.kind !== "drive" || routed.has(seg.id) || !seg.from || !seg.to) continue;
-      const line = L.polyline([seg.from, seg.to], { color: "#9e9e9e", weight: 2, dashArray: "6 6", renderer: this._renderer, interactive: false });
-      line.addTo(this._routeLayer);
-      this._routeLines.set(seg.id, [line]);
-    }
-    const drives = (data.segments || []).filter((s) => s.kind === "drive");
-    const dot = (latlng, color, title) =>
-      L.circleMarker(latlng, { radius: 6, color: "#fff", weight: 2, fillColor: color, fillOpacity: 1, renderer: this._renderer })
-        .bindTooltip(esc(title), { direction: "top" })
-        .addTo(this._routeLayer);
-    const firstPoint = this._flat?.[0];
-    const lastPoint = this._flat?.[this._flat.length - 1];
-    if (firstPoint) dot([firstPoint.lat, firstPoint.lng], MOVING_COLOR, `${this._fmt.dateTime(firstPoint.t)}`);
-    if (lastPoint && drives.length) dot([lastPoint.lat, lastPoint.lng], "#212121", `${this._fmt.dateTime(lastPoint.t)}`);
+    surface.setRoute(lines);
+    surface.setHover(null);
     this._drawStops();
-    if (fit) this._fit();
-    if (this._selected != null) this._highlight();
+    if (data && fit) this._fit();
+    this._highlight();
   }
 
-  _polylines(points, byColor) {
-    const L = this.L;
-    const options = (color) => ({ color, weight: 4, opacity: 0.9, renderer: this._renderer, interactive: false, lineCap: "round", lineJoin: "round" });
-    const latlngs = (pts) => pts.map((p) => [p[1], p[2]]);
+  /** A drive's route as lines of one color each (by speed band). */
+  _routeRuns(seg, points, byColor) {
     if (!points.length) return [];
-    if (!byColor) return [L.polyline(latlngs(points), options(ROUTE_COLOR))];
-    const lines = [];
+    const coords = (pts) => pts.map((p) => [p[1], p[2]]);
+    if (!byColor) return [{ seg, coords: coords(points), color: ROUTE_COLOR, width: 4 }];
+    const runs = [];
     let band = bandOf(points[0][3]);
     let run = [points[0]];
     for (let i = 1; i < points.length; i++) {
       run.push(points[i]);
       const next = bandOf(points[i][3]);
       if (next !== band || i === points.length - 1) {
-        lines.push(L.polyline(latlngs(run), options(BANDS[band].color)));
+        runs.push({ seg, coords: coords(run), color: BANDS[band].color, width: 4 });
         run = [points[i]];
         band = next;
       }
     }
-    return lines;
+    return runs;
   }
 
+  /** Start and end of the route, and the numbered stops (grouped where they overlap). */
   _drawStops() {
-    if (!this.L || !this._stopLayer) return;
-    const L = this.L;
-    this._stopLayer.clearLayers();
+    const surface = this._surface;
+    if (!surface) return;
+    const f = this._fmt;
+    const h = this._hass;
+    const markers = [];
+    const dot = (point, color) => ({
+      latlng: [point.lat, point.lng], size: [16, 16], anchor: [8, 8], tipOffset: [0, -8], tip: esc(f.dateTime(point.t)),
+      html: `<div style="width:16px;height:16px;box-sizing:border-box;border-radius:50%;background:${color};border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.4)"></div>`,
+    });
+    const first = this._flat?.[0];
+    const last = this._flat?.[this._flat.length - 1];
+    if (first) markers.push(dot(first, MOVING_COLOR));
+    if (last && last !== first) markers.push(dot(last, "#212121"));
     const stops = (this._data?.segments || []).filter((s) => s.kind === "stop" && s.from);
-    if (!stops.length) return;
-    const zoom = this.lmap.getZoom();
+    const zoom = surface.zoom();
     const cell = 30;
     const cells = new Map();
     for (const stop of stops) {
-      const p = this.lmap.project(stop.from, zoom);
+      const p = worldPx(stop.from, zoom);
       const key = `${Math.floor(p.x / cell)}:${Math.floor(p.y / cell)}`;
       if (!cells.has(key)) cells.set(key, []);
       cells.get(key).push(stop);
     }
-    const f = this._fmt;
-    const h = this._hass;
     for (const group of cells.values()) {
       const selected = group.some((s) => s.id === this._selected);
       const color = selected ? SELECT_COLOR : STOP_COLOR;
       if (group.length === 1) {
         const stop = group[0];
-        const html = `<div style="width:24px;height:24px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:${color};border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center"><b style="transform:rotate(45deg);color:#fff;font:600 11px sans-serif">${stop.number}</b></div>`;
-        const icon = L.divIcon({ html, className: "", iconSize: [28, 28], iconAnchor: [4, 26] });
-        const tip = `<b>${esc(tr(h, "stop_n", { n: stop.number }))}</b><br>${esc(f.dateTime(stop.start))} – ${esc(f.time(stop.end))} · ${esc(f.duration((stop.end - stop.start) / 1000))}${stop.place ? `<br>${esc(stop.place)}` : ""}`;
-        L.marker(stop.from, { icon, zIndexOffset: selected ? 1000 : 0, keyboard: false })
-          .bindTooltip(tip, { direction: "top", offset: [10, -24] })
-          .on("click", (ev) => {
-            L.DomEvent.stopPropagation(ev); // not also a click on the route below
-            this._select(stop.id, { zoom: false });
-          })
-          .addTo(this._stopLayer);
+        markers.push({
+          latlng: stop.from, size: [28, 28], anchor: [4, 26], tipOffset: [10, -24], z: selected,
+          html: `<div style="width:24px;height:24px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:${color};border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center"><b style="transform:rotate(45deg);color:#fff;font:600 11px sans-serif">${stop.number}</b></div>`,
+          tip: `<b>${esc(tr(h, "stop_n", { n: stop.number }))}</b><br>${esc(f.dateTime(stop.start))} – ${esc(f.time(stop.end))} · ${esc(f.duration((stop.end - stop.start) / 1000))}${stop.place ? `<br>${esc(stop.place)}` : ""}`,
+          onClick: () => this._select(stop.id, { zoom: false }),
+        });
       } else {
-        const html = `<div style="width:30px;height:30px;border-radius:50%;background:${color};border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;color:#fff;font:600 11px sans-serif">${group.length}+</div>`;
-        const icon = L.divIcon({ html, className: "", iconSize: [34, 34], iconAnchor: [17, 17] });
-        const numbers = group.map((s) => s.number).join(", ");
         const center = [group.reduce((a, s) => a + s.from[0], 0) / group.length, group.reduce((a, s) => a + s.from[1], 0) / group.length];
-        L.marker(center, { icon, keyboard: false })
-          .bindTooltip(`${esc(tr(h, "stops_n", { n: group.length }))}: ${esc(numbers)}`, { direction: "top" })
-          .on("click", (ev) => {
-            L.DomEvent.stopPropagation(ev);
-            const bounds = L.latLngBounds(group.map((s) => s.from));
-            if (this.lmap.getZoom() >= 17 || bounds.getNorthEast().equals(bounds.getSouthWest())) this._select(group[0].id, { zoom: false });
-            else this.lmap.fitBounds(bounds, { padding: [40, 40], maxZoom: 18 });
-          })
-          .addTo(this._stopLayer);
+        const samePlace = group.every((s) => s.from[0] === group[0].from[0] && s.from[1] === group[0].from[1]);
+        markers.push({
+          latlng: center, size: [34, 34], anchor: [17, 17], tipOffset: [0, -17], z: selected,
+          html: `<div style="width:30px;height:30px;border-radius:50%;background:${color};border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;color:#fff;font:600 11px sans-serif">${group.length}+</div>`,
+          tip: `${esc(tr(h, "stops_n", { n: group.length }))}: ${esc(group.map((s) => s.number).join(", "))}`,
+          onClick: () => {
+            if (samePlace || surface.zoom() >= 17) this._select(group[0].id, { zoom: false });
+            else surface.fit(group.map((s) => s.from), { padding: 40, maxZoom: 18 });
+          },
+        });
       }
     }
+    surface.setMarkers(markers);
   }
 
   _fit() {
-    const L = this.L;
-    this.lmap.invalidateSize();
+    const surface = this._surface;
+    if (!surface) return;
+    surface.invalidate();
     this._userMoved = false;
     const points = [];
     for (const p of this._flat || []) points.push([p.lat, p.lng]);
@@ -1200,13 +1511,13 @@ class InetrackHistoryView extends HTMLElement {
       if (s.to) points.push(s.to);
     }
     if (points.length) {
-      this.lmap.fitBounds(L.latLngBounds(points), { padding: [28, 28], maxZoom: 16 });
+      surface.fit(points, { padding: 28, maxZoom: 16, animate: false });
       return;
     }
     const state = this._hass.states[this._entity];
     const lat = state?.attributes?.latitude;
     const lng = state?.attributes?.longitude;
-    if (lat != null && lng != null) this.lmap.setView([lat, lng], 15);
+    if (lat != null && lng != null) surface.setView([lat, lng], 15);
   }
 
   _renderLegend() {
@@ -1236,32 +1547,32 @@ class InetrackHistoryView extends HTMLElement {
   }
 
   _highlight(zoom = false) {
-    if (!this.L || !this._routeLines) return;
-    this._selLayer.clearLayers();
+    const surface = this._surface;
+    if (!surface) return;
     const selected = this._selected;
-    for (const [id, lines] of this._routeLines) {
-      for (const line of lines) line.setStyle({ opacity: selected == null || id === selected ? 0.9 : 0.25 });
-    }
-    if (selected == null) return;
-    const seg = this._segById.get(selected);
-    if (!seg) return;
-    const L = this.L;
-    if (seg.kind === "drive") {
-      const detail = this._detail.get(seg.id);
+    surface.dimRoute(selected);
+    const seg = selected == null ? null : this._segById?.get(selected);
+    if (seg?.kind === "drive") {
+      const detail = this._detail.get(this._detailKey(seg));
       const pts = detail || (this._flat || []).filter((p) => p.seg === seg.id).map((p) => [p.t, p.lat, p.lng]);
       const latlngs = pts.length ? pts.map((p) => [p[1], p[2]]) : [seg.from, seg.to].filter(Boolean);
-      if (latlngs.length) {
-        L.polyline(latlngs, { color: "#fff", weight: 9, opacity: 0.9, renderer: this._renderer, interactive: false }).addTo(this._selLayer);
-        L.polyline(latlngs, { color: SELECT_COLOR, weight: 5, opacity: 1, renderer: this._renderer, interactive: false }).addTo(this._selLayer);
-        if (zoom) {
-          this.lmap.fitBounds(L.latLngBounds(latlngs), { padding: [40, 40], maxZoom: 17 });
-          this._userMoved = true; // a resize should not zoom back out of the selection
-        }
+      surface.setSelection(latlngs);
+      if (zoom && latlngs.length) {
+        surface.fit(latlngs, { padding: 40, maxZoom: 17 });
+        this._userMoved = true; // a resize should not zoom back out of the selection
       }
-    } else if (seg.from && zoom) {
-      this.lmap.setView(seg.from, Math.max(this.lmap.getZoom(), 15));
+      return;
+    }
+    surface.setSelection(null);
+    if (seg?.from && zoom) {
+      surface.setView(seg.from, Math.max(surface.zoom(), 15));
       this._userMoved = true;
     }
+  }
+
+  /** Detailed points are kept per drive; segment ids are only unique within one answer. */
+  _detailKey(seg) {
+    return `${this._entity}|${seg.start}|${seg.end}`;
   }
 
   _markSelection(scroll) {
@@ -1287,8 +1598,10 @@ class InetrackHistoryView extends HTMLElement {
   }
 
   async _loadDetail(seg) {
-    if (this._detail.has(seg.id) || this._detailFor === seg.id) return;
-    this._detailFor = seg.id;
+    const key = this._detailKey(seg);
+    if (this._detail.has(key) || this._detailFor === key) return;
+    this._detailFor = key;
+    const data = this._data;
     try {
       const result = await this._hass.callWS({
         type: "call_service",
@@ -1305,7 +1618,8 @@ class InetrackHistoryView extends HTMLElement {
       });
       const points = (result.response.route || []).flatMap((r) => r.points).filter((p) => p[0] >= seg.start - 1000 && p[0] <= seg.end + 1000);
       if (points.length) {
-        this._detail.set(seg.id, points);
+        this._detail.set(key, points);
+        if (this._data !== data) return; // another period is shown by now
         // Use the detailed points for hovering this drive.
         let cumulative = 0;
         let previous = null;
@@ -1323,16 +1637,17 @@ class InetrackHistoryView extends HTMLElement {
     }
   }
 
-  _onMapMove(ev) {
+  _onMapMove(latlng) {
     const flat = this._flat;
-    if (!flat?.length) return;
-    const zoom = this.lmap.getZoom();
+    const surface = this._surface;
+    if (!flat?.length || !surface) return;
+    const zoom = surface.zoom();
     if (!this._projected || this._projectedZoom !== zoom) {
-      this._projected = flat.map((p) => this.lmap.project([p.lat, p.lng], zoom));
+      this._projected = flat.map((p) => worldPx([p.lat, p.lng], zoom));
       this._projectedZoom = zoom;
     }
     const proj = this._projected;
-    const target = this.lmap.project(ev.latlng, zoom);
+    const target = worldPx(latlng, zoom);
     const selected = this._segById.get(this._selected);
     const only = selected?.kind === "drive" ? selected.id : null;
     // Nearest point on the drawn lines (not only on the reported points, which
@@ -1357,14 +1672,14 @@ class InetrackHistoryView extends HTMLElement {
       }
       if (distance < bestDistance) { bestDistance = distance; best = { i, fraction }; }
     }
-    this.lmap.getContainer().style.cursor = best ? "pointer" : "";
+    surface.setCursor(Boolean(best));
     if (!best) return this._setHover(null);
     const point = between(flat[best.i], flat[best.i + 1], best.fraction);
     this._setHover({ t: point.t, point });
   }
 
-  _onMapClick(ev) {
-    this._onMapMove(ev);
+  _onMapClick(latlng) {
+    this._onMapMove(latlng);
     if (this._hover?.point) this._select(this._hover.point.seg, { zoom: false });
   }
 
@@ -1399,16 +1714,16 @@ class InetrackHistoryView extends HTMLElement {
   }
 
   _drawHover(center) {
-    if (!this.L || !this._hoverLayer) return;
-    this._hoverLayer.clearLayers();
+    const surface = this._surface;
+    if (!surface) return;
     const hover = this._hover;
-    if (!hover) return;
-    const L = this.L;
     const f = this._fmt;
     const h = this._hass;
-    let latlng;
-    let html;
-    if (hover.stop) {
+    let latlng = null;
+    let html = "";
+    if (!hover) {
+      // nothing to show
+    } else if (hover.stop) {
       const stop = hover.stop;
       latlng = stop.from;
       html = `<b>${esc(tr(h, "stop_n", { n: stop.number }))}</b> · ${esc(f.time(hover.t))}<br>${esc(f.time(stop.start))} – ${esc(f.time(stop.end))} · ${esc(f.duration((stop.end - stop.start) / 1000))}${stop.place ? `<br>${esc(stop.place)}` : ""}`;
@@ -1417,12 +1732,9 @@ class InetrackHistoryView extends HTMLElement {
       const seg = this._segById.get(p.seg);
       latlng = [p.lat, p.lng];
       html = `<b>${esc(f.time(p.t, true))}</b> · ${esc(f.speed(p.kmh))}<br>${esc(f.altitude(p.alt))}${p.hdg != null ? ` · ${esc(f.heading(p.hdg))}` : ""}${seg ? `<br>${esc(tr(h, "into_drive", { d: f.distance(p.km), n: seg.number }))}` : ""}`;
-    } else return;
-    L.circleMarker(latlng, { radius: 7, color: "#fff", weight: 3, fillColor: SELECT_COLOR, fillOpacity: 1, interactive: false, renderer: this._renderer })
-      .bindTooltip(html, { permanent: true, direction: "top", offset: [0, -8] })
-      .addTo(this._hoverLayer)
-      .openTooltip();
-    if (center && !this.lmap.getBounds().contains(latlng)) this.lmap.panTo(latlng);
+    }
+    surface.setHover(latlng, html);
+    if (latlng && center && !surface.contains(latlng)) surface.panTo(latlng);
   }
 
   // --- Charts: speed / altitude and the moving/stopped timeline ---
@@ -1446,14 +1758,15 @@ class InetrackHistoryView extends HTMLElement {
     const range = this._range;
     const t0 = range.start;
     const t1 = range.end;
+    const plotTop = 8; // room for the top value label
     const chartHeight = 110;
-    const timelineTop = chartHeight + 8;
+    const timelineTop = plotTop + chartHeight + 8;
     const timelineHeight = 16;
     const total = timelineTop + timelineHeight + 16;
     const left = 34;
     const plotWidth = width - left - 4;
     const x = (t) => left + ((Math.min(Math.max(t, t0), t1) - t0) / (t1 - t0)) * plotWidth;
-    this._chartX = { t0, t1, left, plotWidth };
+    this._chartX = { t0, t1, left, plotWidth, bottom: timelineTop + timelineHeight };
     const series = data.series || { t: [], min: [], max: [], alt: [] };
     const values = this._chartMode === "speed" ? series.max : series.alt;
     const f = this._fmt;
@@ -1465,7 +1778,7 @@ class InetrackHistoryView extends HTMLElement {
     const step = niceStep(maxValue - minValue, 4);
     const top = Math.ceil(maxValue / step) * step;
     const bottom = this._chartMode === "speed" ? 0 : Math.floor(minValue / step) * step;
-    const y = (v) => chartHeight - ((v - bottom) / (top - bottom || 1)) * chartHeight;
+    const y = (v) => plotTop + chartHeight - ((v - bottom) / (top - bottom || 1)) * chartHeight;
     let grid = "";
     for (let v = bottom; v <= top + 1e-9; v += step) {
       grid += `<line class="grid" x1="${left}" x2="${left + plotWidth}" y1="${y(v)}" y2="${y(v)}"></line><text x="${left - 4}" y="${y(v) + 3}" text-anchor="end">${f.num(v, 0)}</text>`;
@@ -1489,9 +1802,9 @@ class InetrackHistoryView extends HTMLElement {
     // Time axis ticks.
     const ticks = this._ticks(t0, t1, plotWidth);
     const anchor = (px) => (px > left + plotWidth - 24 ? "end" : "middle"); // keep the last label inside
-    const axis = ticks.map((t) => `<line class="grid" x1="${x(t.t)}" x2="${x(t.t)}" y1="0" y2="${chartHeight}" stroke-dasharray="2 3"></line><text x="${x(t.t)}" y="${total - 2}" text-anchor="${anchor(x(t.t))}">${esc(t.label)}</text>`).join("");
-    // Timeline of moving / stopped.
-    const visibleEnd = Math.min(t1, Date.now());
+    const axis = ticks.map((t) => `<line class="grid" x1="${x(t.t)}" x2="${x(t.t)}" y1="${plotTop}" y2="${plotTop + chartHeight}" stroke-dasharray="2 3"></line><text x="${x(t.t)}" y="${total - 2}" text-anchor="${anchor(x(t.t))}">${esc(t.label)}</text>`).join("");
+    // Timeline of moving / stopped, up to the time of the answer.
+    const visibleEnd = Math.min(t1, this._dataAt || Date.now());
     let timeline = `<rect x="${left}" y="${timelineTop}" width="${x(visibleEnd) - left}" height="${timelineHeight}" fill="var(--divider-color)"></rect>`;
     for (const seg of data.segments || []) {
       if (seg.end <= t0 || seg.start >= t1) continue;
@@ -1560,7 +1873,7 @@ class InetrackHistoryView extends HTMLElement {
   _onChartMove(ev) {
     if (!this._data) return;
     const t = this._chartTime(ev);
-    if (t == null || t > Date.now()) return this._setHover(null);
+    if (t == null || t > (this._dataAt || Date.now())) return this._setHover(null);
     this._setHover({ t });
   }
 
@@ -1583,13 +1896,13 @@ class InetrackHistoryView extends HTMLElement {
       group.innerHTML = "";
       return;
     }
-    const { t0, t1, left, plotWidth } = this._chartX;
+    const { t0, t1, left, plotWidth, bottom } = this._chartX;
     const px = left + ((hover.t - t0) / (t1 - t0)) * plotWidth;
     const f = this._fmt;
     const speed = hover.stop ? 0 : hover.point?.kmh;
     const label = `${f.time(hover.t)}${speed != null ? ` · ${f.speed(speed)}` : ""}`;
     const anchor = px > left + plotWidth - 80 ? "end" : "start";
-    group.innerHTML = `<line x1="${px}" x2="${px}" y1="0" y2="134" stroke="${SELECT_COLOR}" stroke-width="1.5"></line><text x="${px + (anchor === "end" ? -4 : 4)}" y="10" text-anchor="${anchor}" style="fill:var(--primary-text-color);font-weight:500">${esc(label)}</text>`;
+    group.innerHTML = `<line x1="${px}" x2="${px}" y1="0" y2="${bottom}" stroke="${SELECT_COLOR}" stroke-width="1.5"></line><text x="${px + (anchor === "end" ? -4 : 4)}" y="10" text-anchor="${anchor}" style="fill:var(--primary-text-color);font-weight:500">${esc(label)}</text>`;
   }
 }
 
@@ -1683,7 +1996,8 @@ class InetrackPanel extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this.shadowRoot.innerHTML = `
       <style>
-        :host { display: block; height: 100%; background: var(--primary-background-color); color: var(--primary-text-color); }
+        /* The whole window height, like Home Assistant's own map page (the panel's parent has no height). */
+        :host { display: block; height: 100vh; height: 100dvh; background: var(--primary-background-color); color: var(--primary-text-color); }
         .page { display: flex; flex-direction: column; height: 100%; box-sizing: border-box; }
         header { display: flex; align-items: center; gap: 8px; height: 56px; padding: 0 12px; background: var(--app-header-background-color, var(--primary-color)); color: var(--app-header-text-color, #fff); flex: none; }
         header button { border: 0; background: none; color: inherit; font-size: 22px; width: 40px; height: 40px; border-radius: 50%; cursor: pointer; }
