@@ -11,5 +11,5 @@
   "issue_tracker": "https://github.com/princzkeljanos/ha-inetrack/issues",
   "loggers": ["custom_components.inetrack"],
   "requirements": [],
-  "version": "0.2.0b2"
+  "version": "0.2.0"
 }

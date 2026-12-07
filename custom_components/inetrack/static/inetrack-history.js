@@ -7,7 +7,7 @@
  * stops and hover tooltips. Data comes from the inetrack.get_trips action.
  */
 
-const VERSION = "0.2.0b2";
+const VERSION = "0.2.0";
 const DOMAIN = "inetrack";
 const MAX_POINTS = 3000;
 const DETAIL_POINTS = 6000;
