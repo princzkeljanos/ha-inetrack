@@ -54,17 +54,17 @@ statistics of a day, week, month or year, like the history view of the IneTrack 
 - **Day | Week | Month | Year** with **‹ ›** and **Today**, quick presets (yesterday, last
   week, last 30 days, …) and a custom date range
 - Distance, driving and stopped time, number of drives and stops, average and top speed
-- The route colored by speed, with numbered stops. Hover over the route to see the time,
-  speed, altitude and heading at that point
-- **Journal**: every drive and stop of each day with times, distances and places. Click one
-  to highlight it on the map and in the charts, or click the route or a stop on the map to
-  find it in the journal
+- The route colored by speed on Home Assistant's own map, with numbered stops. Hover over
+  the route to see the time, speed, altitude and heading at that point
+- **Journal**: every drive of each day (start, duration, average and top speed, distance)
+  and every stop (start, duration, place). Click one to highlight it on the map and in the
+  charts, or click the route or a stop on the map to find it in the journal
 - A speed (or altitude) chart above a moving/stopped timeline with ignition on/off marks, and
   a distance bar per day (per month in the year view)
 
-The numbers come from IneTrack's own journal, so they match the IneTrack apps. A long
-period is read week by week and cached: the first look at a whole year takes a few seconds,
-then it opens instantly.
+The numbers come from IneTrack's own journal, so they match the IneTrack apps. A period that
+includes today updates itself every minute. A long period is read week by week and cached:
+the first look at a whole year takes a few seconds, then it opens instantly.
 
 ### Dashboard card
 
@@ -224,7 +224,9 @@ privately per [SECURITY.md](SECURITY.md).
 - `custom_components/inetrack/api.py` is a standalone async client for the IneTrack API
   (no Home Assistant imports). API schema: <https://api.inetrack.com/apischema>.
 - `custom_components/inetrack/static/inetrack-history.js` is the trip history page and card:
-  plain JavaScript web components, no build step. `trips.py` prepares its data.
+  plain JavaScript web components, no build step. It draws on Home Assistant's `<ha-map>`,
+  which uses MapLibre (Home Assistant 2026.12 and later) or Leaflet (older versions, no
+  WebGL). `trips.py` prepares its data.
 - `python scripts/probe_api.py <tracker IDs>` shows what the API returns for your account
   (redacted, written to the git-ignored `probe-output.json`); add `--trips` for a summary of
   the last 7 days of trips.

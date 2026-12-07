@@ -48,8 +48,9 @@ runs a secret scan that fails the build if a secret file or key is ever committe
 1. Branch from `main` (see [docs/BRANCHING.md](docs/BRANCHING.md) for the branch policy).
 2. Keep the change focused; add or update tests in `tests/`.
 3. Make sure `ruff check .`, `ruff format .` and `pytest` all pass.
-4. Bump `"version"` in `custom_components/inetrack/manifest.json` only if asked — releases
-   are cut from `main`.
+4. Bump the version only if asked — releases are cut from `main`. It lives in two places
+   that must match: `"version"` in `custom_components/inetrack/manifest.json` and `VERSION`
+   in `custom_components/inetrack/static/inetrack-history.js`.
 5. Open the PR against `main`. CI (hassfest, HACS, lint, tests, secret scan) must be green.
 
 ## Code style
@@ -59,7 +60,10 @@ runs a secret scan that fails the build if a secret file or key is ever committe
 - Follow the patterns already in the codebase: a `DataUpdateCoordinator`, entity
   descriptions, and `has_entity_name` entities.
 - User-facing strings go through `translations/` (English and Hungarian are both kept up
-  to date).
+  to date). The trip history page and card (`static/inetrack-history.js`) keep their own
+  English and Hungarian strings in `STRINGS` at the top of the script.
+- `static/inetrack-history.js` is plain JavaScript with no build step and no automated
+  tests: check changes in Home Assistant itself, in light and dark mode and at phone width.
 
 ## Reporting security issues
 
