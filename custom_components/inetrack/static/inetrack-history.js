@@ -761,6 +761,7 @@ const STYLE = `
   .row.sel { background: rgba(255, 111, 0, .14); }
   .row .place { color: var(--secondary-text-color); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .row .right { text-align: right; white-space: nowrap; }
+  .nw { white-space: nowrap; }
   .row .note { grid-column: 2 / -1; font-size: 11px; color: var(--secondary-text-color); font-style: italic; }
   .pin { width: 22px; height: 22px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); background: ${STOP_COLOR}; display: flex; align-items: center; justify-content: center; }
   .pin b { transform: rotate(45deg); color: #fff; font-size: 11px; }
@@ -1288,12 +1289,13 @@ class InetrackHistoryView extends HTMLElement {
     return html;
   }
 
-  /** " · 23 km/h (max 43 km/h)": a drive's average speed, with its top speed in brackets. */
+  /** HTML for " · 23 km/h (max 43 km/h)": a drive's average speed, its top speed in brackets. */
   _driveSpeeds(seg) {
     const f = this._fmt;
     if (seg.avg_kmh == null) return "";
-    const max = seg.max_kmh != null ? ` (${tr(this._hass, "max_of_drive", { v: f.speed(seg.max_kmh) })})` : "";
-    return ` · ${f.speed(seg.avg_kmh)}${max}`;
+    // Wrap between the parts, never inside one.
+    const max = seg.max_kmh != null ? ` <span class="nw">(${esc(tr(this._hass, "max_of_drive", { v: f.speed(seg.max_kmh) }))})</span>` : "";
+    return ` · <span class="nw">${esc(f.speed(seg.avg_kmh))}</span>${max}`;
   }
 
   _rowHtml(seg, dayStart, dayEnd) {
@@ -1313,7 +1315,7 @@ class InetrackHistoryView extends HTMLElement {
     const note = notes.join(" · ");
     return `<div class="row" data-seg="${seg.id}" title="${esc(name)}">
       ${icon}<div>${esc(f.time(start))}</div>
-      <div><div>${esc(f.duration((end - start) / 1000))}${seg.kind === "drive" ? esc(this._driveSpeeds(seg)) : ""}</div>${place}</div>
+      <div><div><span class="nw">${esc(f.duration((end - start) / 1000))}</span>${seg.kind === "drive" ? this._driveSpeeds(seg) : ""}</div>${place}</div>
       <div class="right">${esc(right)}</div>
       ${note ? `<div class="note">${esc(note)}</div>` : ""}</div>`;
   }
