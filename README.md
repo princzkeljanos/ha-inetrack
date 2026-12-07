@@ -43,6 +43,82 @@ battery voltage (the addresses are hidden in this screenshot):
 
 ![Dashboard tile cards for two cars: one away and one at home, each with ignition off and its battery voltage](docs/images/dashboard-cards.png)
 
+While a car is being driven, its position is updated every 15 seconds (see
+[Options](#options)), so it moves smoothly on the map.
+
+## Trip history
+
+The integration adds an **IneTrack** page to the sidebar. It shows the route and the trip
+statistics of a day, week, month or year, like the history view of the IneTrack web app:
+
+- **Day | Week | Month | Year** with **‹ ›** and **Today**, quick presets (yesterday, last
+  week, last 30 days, …) and a custom date range
+- Distance, driving and stopped time, number of drives and stops, average and top speed
+- The route colored by speed, with numbered stops. Hover over the route to see the time,
+  speed, altitude and heading at that point
+- **Journal**: every drive and stop of each day with times, distances and places. Click one
+  to highlight it on the map and in the charts, or click the route or a stop on the map to
+  find it in the journal
+- **Events**: ignition on/off and connection events
+- A speed (or altitude) chart above a moving/stopped timeline, and a distance bar per day
+  (per month in the year view)
+
+The numbers come from IneTrack's own journal, so they match the IneTrack apps. A long
+period is read week by week and cached: the first look at a whole year takes a few seconds,
+then it opens instantly.
+
+### Dashboard card
+
+The same view is available as a dashboard card. It is in the card picker (search for
+*IneTrack*) with a visual editor, or in YAML:
+
+```yaml
+type: custom:inetrack-history-card
+entity: device_tracker.mazda6
+period: week   # opens on: day (default), week, month or year
+height: 420    # map height in pixels
+# entities:    # trackers to switch between in the card
+#   - device_tracker.mazda3
+#   - device_tracker.mazda6
+# show_journal: false
+# show_chart: false
+# color_by_speed: false
+```
+
+Nothing has to be added under dashboard resources: the integration loads the card itself.
+
+### Trip data in automations: `inetrack.get_trips`
+
+The action returns the statistics, the days and every drive and stop of a period (and,
+unless turned off, the route and the events). Try it in **Developer tools > Actions**.
+
+```yaml
+automation:
+  - alias: "Daily driving summary"
+    triggers:
+      - trigger: time
+        at: "21:00:00"
+    actions:
+      - action: inetrack.get_trips
+        data:
+          entity_id: device_tracker.mazda6
+          period: today
+          include_route: false
+          include_events: false
+        response_variable: trips
+      - action: notify.notify
+        data:
+          message: >
+            Mazda6 today: {{ trips.stats.distance_km }} km,
+            {{ (trips.stats.drive_s / 60) | round }} min driving,
+            {{ trips.stats.drives }} drives.
+```
+
+`period` is one of `today`, `yesterday`, `this_week`, `last_week`, `this_month`,
+`last_month`, `this_year`, `last_year`, `last_7_days` and `last_30_days`; or give `start` and
+`end` instead (at most 366 days). Distances are in km, speeds in km/h, durations in seconds
+and times in epoch milliseconds.
+
 ## Installation
 
 ### Marketplace (Home Assistant 2026.11+) or HACS
@@ -83,7 +159,8 @@ Each tracker becomes a device under the IneTrack hub:
 | Option | Default | Description |
 | --- | --- | --- |
 | Trackers | | Add or remove trackers (removing one removes its device) |
-| Update interval | 60 s | How often IneTrack is polled (30 - 3600 s) |
+| Update interval | 60 s | How often IneTrack is polled while the cars are parked (30 - 3600 s) |
+| Update interval while driving | 15 s | Used while a car's ignition is on or it is moving, and for 3 minutes after (10 - 300 s). Set it equal to the update interval to turn faster updates off |
 | Address lookup | on | Resolve the street address of the position |
 | Tracker data | on | Read voltage, odometer and the other values the tracker sends |
 
@@ -147,8 +224,11 @@ privately per [SECURITY.md](SECURITY.md).
 
 - `custom_components/inetrack/api.py` is a standalone async client for the IneTrack API
   (no Home Assistant imports). API schema: <https://api.inetrack.com/apischema>.
+- `custom_components/inetrack/static/inetrack-history.js` is the trip history page and card:
+  plain JavaScript web components, no build step. `trips.py` prepares its data.
 - `python scripts/probe_api.py <tracker IDs>` shows what the API returns for your account
-  (redacted, written to the git-ignored `probe-output.json`).
+  (redacted, written to the git-ignored `probe-output.json`); add `--trips` for a summary of
+  the last 7 days of trips.
 - Tests: `pip install -r requirements_test.txt`, then `pytest` (Python 3.14).
 
 ### IneTrack API notes
