@@ -22,6 +22,10 @@ Notes from testing against the live API (November 2026):
 * An unknown key gives HTTP 403 "Forbidden" on the working commands (and also
   when the tracker ID does not belong to the account).
 
+Units: distances are km and timestamps epoch milliseconds, but **speeds are
+knots** (e.g. a highway maximum of 78.3 is 145 km/h). Speeds are converted to
+km/h when parsed, so everything outside this module works in km/h.
+
 This module deliberately has no Home Assistant imports, so it can be used (and
 tested) on its own.
 """
@@ -47,6 +51,8 @@ REQUEST_TIMEOUT = 30
 POSITION_TYPE_POSITION = "POSITION"
 POSITION_TYPE_POI = "POI"
 POSITION_TYPE_REVERSE_GEOCODE = "REVERSE_GEOCODE"
+
+KNOTS_TO_KMH = 1.852
 
 
 class InetrackError(Exception):
@@ -150,6 +156,11 @@ def _as_float(value: Any) -> float | None:
         return None
 
 
+def knots_to_kmh(value: float | None) -> float | None:
+    """Convert an API speed (knots) to km/h."""
+    return None if value is None else value * KNOTS_TO_KMH
+
+
 def _poi_name(data: Mapping[str, Any]) -> str | None:
     """Name of the first POI (a plain or an "assisted" object with stringValues)."""
     for poi in data.get("pois") or []:
@@ -199,13 +210,13 @@ class Tracker:
 
 @dataclass(slots=True)
 class Position:
-    """The last reported position of a tracker."""
+    """The last reported position of a tracker (speed in km/h)."""
 
     latitude: float
     longitude: float
     altitude: float | None = None
     heading: float | None = None
-    speed: float | None = None
+    speed: float | None = None  # km/h (converted from the API's knots)
     accuracy: float | None = None
     timestamp: datetime | None = None
     poi: str | None = None
@@ -234,7 +245,7 @@ class Position:
             longitude=longitude,
             altitude=_as_float(report.get("alt")),
             heading=_as_float(report.get("heading")),
-            speed=_as_float(report.get("speed")),
+            speed=knots_to_kmh(_as_float(report.get("speed"))),
             accuracy=_as_float(report.get("accuracy")),
             timestamp=ms_to_datetime(report.get("creationTimestamp")),
             poi=_poi_name(poi_or_address),

@@ -47,6 +47,21 @@ Every response is an object with a common envelope plus command-specific fields:
 - `success` (bool), `message` (string|null), `errorId` (int|null).
 - On failure: `success:false` and a `message`; sometimes an `errorId` (e.g. `15`).
 
+### Units
+
+The units are not documented; these were established by comparing API values with the
+IneTrack apps:
+
+| Value | Unit | Evidence |
+| --- | --- | --- |
+| `speed` in reports (`GetLastReports`, `SegmentReport`) | **knots** | A highway maximum of `78.3` is the app's 145 km/h peak (78.3 × 1.852) |
+| `avarageSpeed`, `maximumSpeed` in segments | **knots** | A 1.52 km drive in 3.3 min (27.6 km/h) reports `14.93` |
+| `avgSpeed` in `GetJournal` stats | knots with `useDefaultUnit=true` (labelled "kt"), km/h with `false` | Both forms returned for the same week |
+| `distance`, `fullDriveDistance` | km | Match the apps' km figures exactly |
+| `creationTimestamp`, `start`, `stop`, durations | ms | `storageTimestamp` is ns (F7) |
+
+The integration converts speeds to km/h when it parses them.
+
 ### Schema
 
 A machine-readable schema is published and was very useful:
