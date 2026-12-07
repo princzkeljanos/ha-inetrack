@@ -12,8 +12,12 @@ custom_components/inetrack/   the integration (this folder is what Home Assistan
   config_flow.py              setup dialog, re-authentication, options
   device_tracker.py           map position
   sensor.py / binary_sensor.py
+  trips.py                    trip history: fetching with a cache, statistics, route simplification
+  services.py, services.yaml  the inetrack.get_trips action
+  static/inetrack-history.js  the IneTrack sidebar page and the dashboard card (no build step)
   diagnostics.py              redacted debug download
   translations/en.json, hu.json
+  icons.json                  entity and action icons
   brand/icon.png              icon shown in Home Assistant and the Marketplace
   manifest.json               domain, version, links (version must be bumped per release)
 hacs.json                     tells the Marketplace (HACS) this is an integration
@@ -30,6 +34,7 @@ scripts/probe_api.py          developer tool: dumps what the API returns for you
 | `GetExtendedDataList` (voltage, odometer, I/O) | `GetConnectionStates` |
 | `GetLastOneStatusData` (GSM signal) | `ListStatusDataRules`, `GetStatusDataList` |
 | `GetLastOneDeviceEvents` (ACC on/off, connected) | |
+| `GetSegmentList`, `GetJournal`, `GetDeviceEventList` (trip history, tested December 2026) | |
 
 That is why the setup dialog asks for tracker IDs. If IneTrack fixes `ListUserDevices`,
 the setup dialog already uses it when the tracker field is left empty.
@@ -92,10 +97,29 @@ IneTrack then shows under **Settings > Devices & services**, marked as a custom 
 
 ## 6. Ship an update
 
-1. Change the code, bump `"version"` in `manifest.json` (e.g. `0.1.1`).
-2. Commit and push; wait for the *Validate* workflow to pass.
-3. Create a release with the matching tag (`v0.1.1`).
-4. Home Assistant shows an update for IneTrack under **Settings > Updates**.
+1. Change the code on a branch and open a pull request ([BRANCHING.md](BRANCHING.md)).
+2. Set the version in **both** places, to the same value (e.g. `0.2.1`):
+   `"version"` in `manifest.json` and `VERSION` at the top of `static/inetrack-history.js`.
+   The script is loaded as `inetrack-history.js?v=<version>`, so a new version also makes
+   browsers fetch the new script instead of a cached one.
+3. Wait for the *Validate* workflow to pass, merge into `main`.
+4. Create a release from `main` with the matching tag (`v0.2.1`).
+5. Home Assistant shows an update for IneTrack under **Settings > Updates**. If it does not
+   show up yet, open **Settings > Marketplace > IneTrack > ⋮ > Update information**.
+
+### Betas (pre-releases)
+
+To try a change in Home Assistant before the release:
+
+1. Set the version to a beta in both places, e.g. `0.3.0b1` (then `0.3.0b2`, ...), and push
+   the branch.
+2. Create a GitHub release from the branch with the tag `v0.3.0b1` and tick
+   **Set as a pre-release** (`gh release create v0.3.0b1 --target <branch> --prerelease`).
+3. In Home Assistant, the Marketplace offers it only when pre-releases are on for IneTrack:
+   **Settings > Devices & services > Entities**, find **IneTrack Pre-release** (disabled by
+   default, so show disabled entities), enable it and turn it on.
+4. For the final release, set the version to `0.3.0` and continue with step 3 above. The
+   final release replaces the betas.
 
 ## 7. Optional: get listed in the Marketplace catalog
 
@@ -119,3 +143,8 @@ pytest                            # use Python 3.14 (older versions get an old H
 
 `scripts/probe_api.py` can save the API key to `.inetrack_key` (git-ignored) so it does not
 ask every time. Delete that file, or generate a new key in IneTrack, when you are done.
+
+`static/inetrack-history.js` has no automated tests. Check a change in a real Home Assistant
+(a beta, see above), in light and dark mode and at phone width. Home Assistant's map element
+changes between versions: since 2026.12 it draws with MapLibre and falls back to Leaflet,
+and the script supports both.
