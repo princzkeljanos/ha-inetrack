@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from freezegun.api import FrozenDateTimeFactory
+from homeassistant.components import frontend
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, EntityCategory
 from homeassistant.core import HomeAssistant
@@ -20,7 +21,7 @@ from custom_components.inetrack.api import (
 from custom_components.inetrack.const import CONF_TRACKERS
 from custom_components.inetrack.diagnostics import async_get_config_entry_diagnostics
 
-from .conftest import TRACKER_A, TRACKER_B, find_device, report, reports
+from .conftest import TRACKER_A, TRACKER_B, events, find_device, report, reports
 
 
 async def _setup(hass: HomeAssistant, entry: MockConfigEntry) -> None:
@@ -147,6 +148,63 @@ async def test_event_binary_sensors(
     connected = hass.states.get("binary_sensor.mazda6_connected")
     assert connected.state == STATE_OFF
     assert "reported_at" in connected.attributes
+
+
+async def test_polls_faster_while_driving(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The driving interval is used while a car is driven and for 3 minutes after."""
+    await _setup(hass, config_entry)
+    coordinator = config_entry.runtime_data
+    # Car B drives at 145 km/h with the ignition on.
+    assert coordinator.driving_mode
+    assert coordinator.update_interval.total_seconds() == 15
+
+    # Car B parks: speed 0, ignition off, same place.
+    mock_client.get_last_reports.side_effect = lambda ids, *_: reports(speed_b=0)
+    mock_client.get_last_events.return_value = events(b_ignition_on=False)
+    await _tick(hass, freezer, 61)
+    assert coordinator.update_interval.total_seconds() == 15  # still within the hold
+    await _tick(hass, freezer, 181)
+    assert not coordinator.driving_mode
+    assert coordinator.update_interval.total_seconds() == 60
+
+
+async def test_parked_cars_use_the_normal_interval(
+    hass: HomeAssistant, mock_client: MagicMock, config_entry: MockConfigEntry
+) -> None:
+    """With every car parked, the normal interval is used from the start."""
+    mock_client.get_last_reports.side_effect = lambda ids, *_: reports(speed_b=0)
+    mock_client.get_last_events.return_value = events(b_ignition_on=False)
+    await _setup(hass, config_entry)
+    coordinator = config_entry.runtime_data
+    assert not coordinator.driving_mode
+    assert coordinator.update_interval.total_seconds() == 60
+
+
+async def test_slow_commands_are_throttled_while_driving(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """While polling fast, positions are read every poll but events at most once a minute."""
+    await _setup(hass, config_entry)
+    reports_calls = mock_client.get_last_reports.call_count
+    events_calls = mock_client.get_last_events.call_count
+    status_calls = mock_client.get_last_status_data.call_count
+
+    await _tick(hass, freezer, 16)
+    assert mock_client.get_last_reports.call_count == reports_calls + 1
+    assert mock_client.get_last_events.call_count == events_calls
+    assert mock_client.get_last_status_data.call_count == status_calls
+
+    await _tick(hass, freezer, 46)  # 62 s after the last read
+    assert mock_client.get_last_events.call_count == events_calls + 1
+    assert mock_client.get_last_status_data.call_count == status_calls + 1
 
 
 async def test_extended_data_read_incrementally(
@@ -291,6 +349,55 @@ async def test_unload(
     await _setup(hass, config_entry)
     assert await hass.config_entries.async_unload(config_entry.entry_id)
     assert config_entry.state is ConfigEntryState.NOT_LOADED
+
+
+async def test_frontend_card_and_panel(
+    hass: HomeAssistant, mock_client: MagicMock, config_entry: MockConfigEntry
+) -> None:
+    """The history code is served once and the sidebar panel lives with the entries."""
+    hass.config.components.add("frontend")
+    hass.http = MagicMock(async_register_static_paths=AsyncMock())
+    panels: dict = {}
+    hass.data[frontend.DATA_PANELS] = panels
+
+    async def register_panel(_hass: HomeAssistant, **kwargs: object) -> None:
+        panels[kwargs["frontend_url_path"]] = kwargs
+
+    def remove(_hass: HomeAssistant, path: str, **_kwargs: object) -> None:
+        panels.pop(path, None)
+
+    with (
+        patch("custom_components.inetrack.frontend.add_extra_js_url") as add_js,
+        patch(
+            "custom_components.inetrack.panel_custom.async_register_panel",
+            side_effect=register_panel,
+        ) as add_panel,
+        patch(
+            "custom_components.inetrack.frontend.async_remove_panel", side_effect=remove
+        ) as remove_panel,
+    ):
+        await _setup(hass, config_entry)
+        (static,) = hass.http.async_register_static_paths.call_args.args[0]
+        assert static.url_path == "/inetrack_static"
+        assert static.path.endswith("static")
+        url = add_js.call_args.args[1]
+        assert url.startswith("/inetrack_static/inetrack-history.js?v=")
+        add_panel.assert_called_once()
+        assert panels["inetrack"]["module_url"] == url
+        assert panels["inetrack"]["webcomponent_name"] == "inetrack-panel"
+        assert panels["inetrack"]["require_admin"] is False
+
+        # The served code and dashboard module are registered only once (at startup);
+        # the panel goes with the last entry and comes back with it.
+        await hass.config_entries.async_reload(config_entry.entry_id)
+        await hass.async_block_till_done()
+        assert hass.http.async_register_static_paths.call_count == 1
+        assert add_js.call_count == 1
+        assert add_panel.call_count == 2
+        assert "inetrack" in panels
+        assert await hass.config_entries.async_unload(config_entry.entry_id)
+        remove_panel.assert_called_with(hass, "inetrack", warn_if_unknown=False)
+        assert "inetrack" not in panels
 
 
 async def test_diagnostics_are_redacted(

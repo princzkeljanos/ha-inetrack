@@ -6,7 +6,7 @@ It is meant both as reference for contributors and as feedback for the IneTrack 
 team.
 
 All observations below were made against **one account's own two trackers** on
-**2026-11-13**, using a normally generated API key. Device IDs are shown as `100001` /
+**2026-11-13** (trip history: **2026-12-07**), using a normally generated API key. Device IDs are shown as `100001` /
 `100002` (placeholders); real IDs, keys, coordinates and addresses are not included.
 
 > **A note on the one security-sensitive item (F1):** it is described here but is **not**
@@ -62,6 +62,31 @@ IneTrack apps:
 
 The integration converts speeds to km/h when it parses them.
 
+### Trip history: segments, journal, events
+
+The integration's trip history (sidebar page, dashboard card and the `inetrack.get_trips`
+action) uses three commands. Their results match the IneTrack web app's history view: for
+2026-11-11 … 11-18 both show 284.54 km, 6 h 34 min driving and 43.35 km/h average, and the
+same per-day figures.
+
+- **`GetSegmentList`** returns the drives and stops of a window. `type` is `DRIVING`,
+  `WAITING`, or `DRIVING_NO_REPORTS` / `WAITING_NO_REPORTS` for segments estimated
+  without reports. With `withReports=true` each drive carries its route points (about one
+  every 15 s while driving; a busy week is ~2,000 points, ~525 KB, ~0.6 s).
+- **`GetJournal`** returns the total (`basicStat`) and per-day statistics
+  (`journalDays[].segmentListStat`), split at midnight in the given time zone. A stop
+  that spans midnight counts as a stop on each day it touches (`waitCount`).
+  `slipFromPrevDay` / `slipToNextDay` came back empty.
+- **`GetDeviceEventList`** returns the events of a window, filtered by `nameList`. Without
+  a filter, a car produces ~290 `KeyEvent` events a day besides the ignition and
+  connection events.
+- Window ends are **inclusive**: ending a day window at the next midnight adds an empty
+  extra day to the journal, so the integration ends at midnight − 1 ms.
+- A segment is returned **whole**, even where it reaches outside the window: a stop that
+  began the day before comes back with its real start. Adjacent windows therefore overlap
+  (and occasionally a segment is cut exactly at a window boundary); the integration
+  stitches consecutive windows back together.
+
 ### Schema
 
 A machine-readable schema is published and was very useful:
@@ -84,6 +109,10 @@ out of date.
 | `GetExtendedDataList` | ✅ works | Yes — voltage, odometer, I/O |
 | `GetLastOneStatusData` | ✅ works | Yes — GSM signal |
 | `GetLastOneDeviceEvents` / `GetLastDeviceEvents` | ✅ works | Yes — ignition, connectivity |
+| `GetSegmentList` | ✅ works | Yes — trip history: drives, stops, route points |
+| `GetJournal` | ✅ works | Yes — trip history: total and per-day statistics |
+| `GetDeviceEventList` | ✅ works | Yes — trip history: events of a period |
+| `GetReportList` | ✅ works | No (`GetSegmentList` already carries each drive's points) |
 | `ListUserDevices` | ❌ HTTP 500 | No (see F2) |
 | `ListUserDevicesInGroups` | ❌ HTTP 500 | No |
 | `GetTrackersByIds` | ❌ HTTP 500 | No |
@@ -105,6 +134,15 @@ Working request shapes (key redacted):
 
 # Latest events (ACC_On/Off, connected/disconnected) per tracker
 /api?command=GetLastOneDeviceEvents&trackerIds=100001,100002&names=ACC_On,ACC_Off,connected,disconnected&apikey=REDACTED
+
+# Drives and stops of a window, with route points and places (end inclusive)
+/api?command=GetSegmentList&segmentationDescriptor.deviceId=100001&segmentationDescriptor.routeStartTimeStamp=<ms>&segmentationDescriptor.routeStopTimeStamp=<ms>&withReports=true&withAddress=true&excludePois=false&apikey=REDACTED
+
+# Total and per-day statistics, days split at midnight in a time zone (km, knots)
+/api?command=GetJournal&useDefaultUnit=true&getSegmentList.segmentationDescriptor.deviceId=100001&getSegmentList.segmentationDescriptor.routeStartTimeStamp=<ms>&getSegmentList.segmentationDescriptor.routeStopTimeStamp=<ms>&getSegmentList.segmentationDescriptor.splitSegmentsAtMidnight=true&getSegmentList.segmentationDescriptor.splitSegmentAtMidnightTimeZone=Europe/Budapest&getSegmentList.withReports=false&getSegmentList.withAddress=false&apikey=REDACTED
+
+# Events of a window
+/api?command=GetDeviceEventList&deviceId=100001&minCreationTimeStamp=<ms>&maxCreationTimeStamp=<ms>&nameList=ACC_On,ACC_Off&apikey=REDACTED
 ```
 
 `positionType` accepts the enum `NONE | POSITION | POI | REVERSE_GEOCODE` and also the
@@ -236,7 +274,8 @@ Tracked in [#8](https://github.com/princzkeljanos/ha-inetrack/issues/8).
 content, and both `poiOrAddress` and `addressOrNull`. POI names appear under
 `stringValues.name` in the "assisted" object form but as `name` elsewhere. Status-data and
 event payloads repeat fields at both the wrapper and inner-object level (`value` and
-`statusData.value`, `name` and `deviceEvent.name`).
+`statusData.value`, `name` and `deviceEvent.name`). The `GetJournal` schema calls the drive
+count `drivesNumber`, but responses use `driveNumber`.
 
 **Why it matters:** more to parse and more ways to get it subtly wrong; larger payloads.
 
@@ -247,6 +286,50 @@ The prose docs (2013 blog post, `support.inetrack.hu/IneTrackAPI` wiki) predate 
 command set. The `apischema` endpoint is current and excellent but is not linked from
 human-readable docs. A short, current "getting started + command reference" page would make
 the API much easier to adopt.
+
+### F11 — The current segment reaches into the future  ·  **Medium**
+
+**Observed:** the last segment of a tracker (e.g. the stop where the car is parked now) is
+returned with an end about **12 hours after the current time**: asked at 15:23, the
+current stop was reported as lasting until 03:19 the next morning. When a `GetJournal` window
+includes the next day, that phantom part is split at midnight and counted: a week view on
+a Monday shows **6 stops** while the same Monday alone shows **5**, and the journal lists
+the next day with a stop and 0 km.
+
+**Why it matters:** statistics of the current week, month or year are off by one stop, and
+a client drawing a timeline shows the car "stopped" in the future.
+
+**Suggested fix:** end the current segment at the last report (or at the request time).
+
+**Integration workaround:** ends the current segment at "now" and does not ask
+`GetJournal` about days after today.
+
+### F12 — A made-up stop before a tracker's first report  ·  **Medium**
+
+**Observed:** for a window that starts before a tracker's first report (e.g. a year view
+for a tracker installed in late August), `GetSegmentList` returns a `WAITING` segment
+from **exactly the window start** to the first drive, at a place that does not match where
+the first drive starts (one of the account's POIs). `GetJournal` counts it as a stop
+on every day: 31 stops in January, 28 in February, and so on, with 0 km.
+
+**Why it matters:** a year view shows "stopped for 325 days" and hundreds of extra stops
+for a time when the tracker did not exist.
+
+**Suggested fix:** return no segment (and count no stops) before the first report.
+
+**Integration workaround:** a stop that starts exactly at the window start is treated as
+"no data" (a real earlier stop comes back with its real start), and one stop per day it
+touches is subtracted from the journal's counts.
+
+### F13 — Journal stop count differs from the segments  ·  **Question**
+
+**Observed:** `GetJournal`'s `waitCount` is higher than the number of `WAITING` segments
+`GetSegmentList` returns for the same window, even when each stop is counted once for every
+day it touches (e.g. 51 vs 46 for 2026-11-11 … 11-18; 66 vs 60 for 2026-12-01 … 12-07).
+Drive counts match exactly.
+
+**Question:** which stops does the journal count that the segment list merges or leaves
+out? The integration shows the journal's number, as the IneTrack apps do.
 
 ---
 
@@ -261,10 +344,13 @@ the API much easier to adopt.
 | F6 (500 for client errors) | Treat `403` as auth (triggers re-auth), other errors as transient; tolerate a few failed polls before going unavailable |
 | F7 (timestamp units) | Infer ms/µs/ns from magnitude |
 | F1 (`GetStatusDataList` no-auth) | **Not used.** The integration reads status data via the auth-enforced `GetLastOneStatusData` instead |
+| F11 (current segment in the future) | End it at "now"; ask the journal only up to the end of today |
+| F12 (made-up stop before the first report) | Treat it as "no data" and remove its stops from the journal counts |
+| Inclusive window ends, whole segments | End windows at midnight − 1 ms; stitch the segments of consecutive weeks together |
 
 ## 5. Environment
 
-- Observed: 2026-11-13, `https://api.inetrack.com`.
+- Observed: 2026-11-13 and 2026-12-07 (trip history), `https://api.inetrack.com`.
 - Trackers: 2 × Teltonika (FMT100-class), one account.
 - Client: the integration's `custom_components/inetrack/api.py` (standalone async client)
   and `scripts/probe_api.py`.

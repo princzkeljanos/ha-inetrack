@@ -45,12 +45,14 @@
         "data": {
           "trackers": "Trackerek",
           "scan_interval": "Frissítési időköz",
+          "driving_scan_interval": "Frissítési időköz vezetés közben",
           "address_lookup": "Cím lekérdezése a pozícióhoz",
           "extended_data": "Tracker adatok olvasása (feszültség, kilométeróra, ...)"
         },
         "data_description": {
           "trackers": "Soronként egy tracker azonosító vagy IneTrack link. Egy tracker törlése az eszközét is törli.",
-          "scan_interval": "Milyen gyakran kérjen új adatot az IneTrack-től. Vezetés közben a trackerek általában 30-120 másodpercenként jelentenek.",
+          "scan_interval": "Milyen gyakran kérjen új adatot az IneTrack-től, amíg az autók parkolnak.",
+          "driving_scan_interval": "Akkor használja, amikor egy autóban be van kapcsolva a gyújtás vagy mozog, és utána még 3 percig, így a térkép szorosan követi az autót. Állítsd egyenlőre a frissítési időközzel, hogy kikapcsold a gyorsabb frissítést.",
           "address_lookup": "Hozzáadja az utcacímet, amit az IneTrack az utolsó pozícióhoz rendel.",
           "extended_data": "Szenzorokat hoz létre a trackerek által a pozíción kívül küldött értékekhez. Kapcsold ki, ha csak a pozíció kell."
         }
@@ -126,6 +128,88 @@
       "connected": {
         "name": "Csatlakozva"
       }
+    }
+  },
+  "services": {
+    "get_trips": {
+      "name": "Utak lekérdezése",
+      "description": "Visszaadja egy tracker útjait, megállásait, statisztikáit és útvonalát egy időszakra, ahogy az IneTrack alkalmazások mutatják.",
+      "fields": {
+        "device_id": {
+          "name": "Tracker",
+          "description": "A tracker eszköze. Ezt vagy az entitást add meg."
+        },
+        "entity_id": {
+          "name": "Tracker entitás",
+          "description": "A tracker device tracker entitása. Ezt vagy az eszközt add meg."
+        },
+        "period": {
+          "name": "Időszak",
+          "description": "Előre megadott időszak a Home Assistant időzónájában (a hét hétfőn kezdődik). Ezt vagy a kezdetet és a véget add meg."
+        },
+        "start": {
+          "name": "Kezdet",
+          "description": "Az időszak kezdete."
+        },
+        "end": {
+          "name": "Vége",
+          "description": "Az időszak vége (nem része az időszaknak). Legfeljebb 366 nappal a kezdet után."
+        },
+        "include_route": {
+          "name": "Útvonallal",
+          "description": "Visszaadja az utak útvonalpontjait és a sebességgrafikon adatait."
+        },
+        "include_events": {
+          "name": "Eseményekkel",
+          "description": "Visszaadja a tracker eseményeit (gyújtás, kapcsolat, ...)."
+        },
+        "max_points": {
+          "name": "Útvonalpontok maximális száma",
+          "description": "Az útvonalat legfeljebb ennyi pontra egyszerűsíti."
+        }
+      }
+    }
+  },
+  "selector": {
+    "period": {
+      "options": {
+        "today": "Ma",
+        "yesterday": "Tegnap",
+        "this_week": "Ez a hét",
+        "last_week": "Múlt hét",
+        "this_month": "Ez a hónap",
+        "last_month": "Múlt hónap",
+        "this_year": "Idei év",
+        "last_year": "Tavalyi év",
+        "last_7_days": "Utolsó 7 nap",
+        "last_30_days": "Utolsó 30 nap"
+      }
+    }
+  },
+  "exceptions": {
+    "unknown_device": {
+      "message": "A(z) {device_id} eszközhöz nem tartozik IneTrack tracker."
+    },
+    "unknown_entity": {
+      "message": "A(z) {entity_id} nem IneTrack tracker entitás."
+    },
+    "not_loaded": {
+      "message": "A tracker IneTrack integrációja nincs betöltve."
+    },
+    "period_or_range": {
+      "message": "Adj meg egy időszakot, vagy kezdetet és véget is."
+    },
+    "end_before_start": {
+      "message": "A végnek a kezdet után kell lennie."
+    },
+    "range_too_long": {
+      "message": "Az időszak legfeljebb 366 napos lehet."
+    },
+    "auth_failed": {
+      "message": "Az IneTrack elutasította az API kulcsot."
+    },
+    "api_error": {
+      "message": "Az IneTrack nem adta vissza az utakat: {error}"
     }
   }
 }

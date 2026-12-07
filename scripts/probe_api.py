@@ -6,7 +6,11 @@ data redacted (API key, e-mail, phone, SIM, exact coordinates, street address).
 
 Usage (needs ``pip install aiohttp``)::
 
-    python scripts/probe_api.py [TRACKER_ID_OR_APP_URL ...]
+    python scripts/probe_api.py [--trips] [TRACKER_ID_OR_APP_URL ...]
+
+``--trips`` also reads the last 7 days of trip history (drives, stops, journal)
+and prints counts, totals and timings only; days are split at midnight in
+``INETRACK_TIME_ZONE`` (default ``Europe/Budapest``).
 
 The API key is read from the ``INETRACK_API_KEY`` environment variable, from a
 git-ignored ``.inetrack_key`` file, or asked for with hidden input. Tracker IDs
@@ -27,6 +31,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 from typing import Any
 
 import aiohttp
@@ -167,6 +172,43 @@ def get_key() -> str:
     return key
 
 
+async def probe_trips(client: Any, tracker_id: int, time_zone: str) -> dict[str, Any]:
+    """Trip history of the last 7 days: counts, totals and timings (no places or points)."""
+    end = datetime.now(UTC)
+    start_ms = int((end - timedelta(days=7)).timestamp() * 1000)
+    end_ms = int(end.timestamp() * 1000)
+    out: dict[str, Any] = {}
+    try:
+        began = time.perf_counter()
+        segments = await client.get_segments(tracker_id, start_ms, end_ms)
+        drives = [s for s in segments if s.kind == "drive"]
+        out["GetSegmentList"] = {
+            "seconds": round(time.perf_counter() - began, 2),
+            "drives": len(drives),
+            "stops": sum(1 for s in segments if s.kind == "stop"),
+            "estimated": sum(1 for s in segments if s.estimated),
+            "route_points": sum(len(s.points) for s in drives),
+            "km": round(sum(s.distance_km for s in drives), 2),
+            "max_kmh": round(max((s.max_kmh or 0 for s in drives), default=0), 1),
+        }
+        began = time.perf_counter()
+        total, days = await client.get_journal(tracker_id, start_ms, end_ms, time_zone)
+        out["GetJournal"] = {
+            "seconds": round(time.perf_counter() - began, 2),
+            "days": len(days),
+            "km": round(total.distance_km, 2),
+            "drive_s": round(total.drive_s),
+            "avg_kmh": round(total.avg_kmh, 2) if total.avg_kmh is not None else None,
+            "drives": total.drives,
+            "stops": total.stops,
+        }
+    except api.InetrackError as err:
+        out["error"] = f"{type(err).__name__}: {err}"
+    for name, values in out.items():
+        print(f"  trips 7 days {name:<27} {values}")
+    return out
+
+
 def parse_ids(values: list[str]) -> list[int]:
     """Accept tracker IDs or app URLs containing trackerId=..."""
     ids: list[int] = []
@@ -180,7 +222,10 @@ async def main() -> None:
     key = get_key()
     if not key:
         sys.exit("No API key given.")
-    ids = parse_ids(sys.argv[1:] or [os.environ.get("INETRACK_TRACKER_IDS", "")])
+    args = sys.argv[1:]
+    trips = "--trips" in args
+    args = [arg for arg in args if arg != "--trips"]
+    ids = parse_ids(args or [os.environ.get("INETRACK_TRACKER_IDS", "")])
 
     out: dict[str, Any] = {"generated": datetime.now(UTC).isoformat(), "calls": {}}
     calls = out["calls"]
@@ -287,6 +332,9 @@ async def main() -> None:
                         k: v for k, v in result["response"].items() if k != list_key
                     } | {"summary": summarize(rows, name_key)}
                 per[label] = result
+            if trips:
+                time_zone = os.environ.get("INETRACK_TIME_ZONE", "Europe/Budapest")
+                per["trips 7 days"] = await probe_trips(client, tracker_id, time_zone)
             calls[f"tracker_{tracker_id}"] = per
 
     OUTPUT.write_text(json.dumps(redact(out), indent=2, ensure_ascii=False), encoding="utf-8")
