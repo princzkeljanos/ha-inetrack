@@ -414,11 +414,10 @@ function worldPx([lat, lng], zoom) {
   return { x: (scale * (lng + 180)) / 360, y: scale * (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) };
 }
 
-/** Styles added to <ha-map>'s shadow root, where MapLibre's popups live. */
+/** Styles added to <ha-map>'s shadow root, where MapLibre's popups live (colors come from HA). */
 const MAP_STYLE = `
   .inetrack-tip { pointer-events: none; }
-  .inetrack-tip .maplibregl-popup-content { padding: 6px 8px; border-radius: 4px; background: #fff; color: #222;
-    font: 12px/1.4 var(--ha-font-family-body, Roboto, sans-serif); box-shadow: 0 1px 3px rgba(0,0,0,.4); }
+  .inetrack-tip .maplibregl-popup-content { padding: 6px 8px; font-size: 12px; line-height: 1.4; }
 `;
 
 class LeafletSurface {
