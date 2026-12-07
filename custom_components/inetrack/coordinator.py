@@ -58,6 +58,7 @@ from .const import (
     STATE_EVENTS,
     TOLERATED_FAILURES,
 )
+from .trips import TripCache
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -164,6 +165,8 @@ class InetrackCoordinator(DataUpdateCoordinator[dict[int, InetrackDeviceData]]):
         )
         self._fast_until = 0.0
         self._slow_command_runs: dict[str, float] = {}
+        # Trip history read by the inetrack.get_trips action (and the history card).
+        self.trip_cache = TripCache()
         self.trackers: dict[int, Tracker] = {
             int(tracker_id): Tracker(id=int(tracker_id), name=name)
             for tracker_id, name in entry.options.get(CONF_TRACKERS, {}).items()

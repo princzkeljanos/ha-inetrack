@@ -1,0 +1,48 @@
+get_trips:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: inetrack
+    entity_id:
+      selector:
+        entity:
+          integration: inetrack
+          domain: device_tracker
+    period:
+      selector:
+        select:
+          translation_key: period
+          options:
+            - today
+            - yesterday
+            - this_week
+            - last_week
+            - this_month
+            - last_month
+            - this_year
+            - last_year
+            - last_7_days
+            - last_30_days
+    start:
+      selector:
+        datetime:
+    end:
+      selector:
+        datetime:
+    include_route:
+      default: true
+      selector:
+        boolean:
+    include_events:
+      default: true
+      selector:
+        boolean:
+    max_points:
+      default: 3000
+      selector:
+        number:
+          min: 100
+          max: 20000
+          step: 100
+          mode: box
