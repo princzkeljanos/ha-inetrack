@@ -59,9 +59,8 @@ statistics of a day, week, month or year, like the history view of the IneTrack 
 - **Journal**: every drive and stop of each day with times, distances and places. Click one
   to highlight it on the map and in the charts, or click the route or a stop on the map to
   find it in the journal
-- **Events**: ignition on/off and connection events
-- A speed (or altitude) chart above a moving/stopped timeline, and a distance bar per day
-  (per month in the year view)
+- A speed (or altitude) chart above a moving/stopped timeline with ignition on/off marks, and
+  a distance bar per day (per month in the year view)
 
 The numbers come from IneTrack's own journal, so they match the IneTrack apps. A long
 period is read week by week and cached: the first look at a whole year takes a few seconds,

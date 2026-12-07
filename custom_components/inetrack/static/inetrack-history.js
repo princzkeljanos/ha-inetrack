@@ -41,7 +41,7 @@ const STRINGS = {
     preset_last_7_days: "Last 7 days", preset_last_30_days: "Last 30 days",
     preset_this_year: "This year", preset_custom: "Custom range…",
     from: "From", to: "To", apply: "Apply",
-    journal: "Journal", events: "Events",
+    journal: "Journal",
     distance: "Distance", driving: "Driving", stopped: "Stopped", drives: "Drives",
     stops: "Stops", avg_speed: "Avg speed", max_speed: "Max speed", days: "Days",
     longest_drive: "Longest drive", avg_drive: "Average drive",
@@ -54,12 +54,10 @@ const STRINGS = {
     estimated: "estimated, no reports", ongoing: "still going on",
     loading: "Loading trips…", no_trips: "No drives in this period.",
     only_driving_days: "Only the days with drives are listed. Click a day to open it.",
-    no_events: "No events in this period.", error: "Could not load the trips: {e}",
+    error: "Could not load the trips: {e}",
     map_unavailable: "The Home Assistant map could not be loaded, so the route cannot be shown.",
     tracker: "Tracker", no_trackers: "No IneTrack trackers found. Set up the IneTrack integration first.",
     into_drive: "{d} into drive {n}", max_of_drive: "max {v}",
-    ev_ACC_On: "Ignition on", ev_ACC_Off: "Ignition off", ev_connected: "Connected",
-    ev_disconnected: "Disconnected", ev_trackerKicked: "Disconnected",
     show_day: "Open this day", show_month: "Open this month",
     card_name: "IneTrack trips",
     card_description: "Route, trips and statistics of an IneTrack tracker for a day, week, month or year.",
@@ -76,7 +74,7 @@ const STRINGS = {
     preset_last_7_days: "Utolsó 7 nap", preset_last_30_days: "Utolsó 30 nap",
     preset_this_year: "Idei év", preset_custom: "Egyéni időszak…",
     from: "Ettől", to: "Eddig", apply: "Alkalmaz",
-    journal: "Napló", events: "Események",
+    journal: "Napló",
     distance: "Távolság", driving: "Vezetés", stopped: "Állás", drives: "Utak",
     stops: "Megállások", avg_speed: "Átlagsebesség", max_speed: "Max. sebesség",
     days: "Napok", longest_drive: "Leghosszabb út", avg_drive: "Átlagos út",
@@ -89,13 +87,10 @@ const STRINGS = {
     estimated: "becsült, nincs jelentés", ongoing: "még tart",
     loading: "Utak betöltése…", no_trips: "Ebben az időszakban nem volt út.",
     only_driving_days: "Csak az utazással töltött napok látszanak. Kattints egy napra a kinyitásához.",
-    no_events: "Ebben az időszakban nem volt esemény.",
     error: "Nem sikerült betölteni az utakat: {e}",
     map_unavailable: "A Home Assistant térképe nem tölthető be, ezért az útvonal nem jeleníthető meg.",
     tracker: "Tracker", no_trackers: "Nincs IneTrack tracker. Előbb állítsd be az IneTrack integrációt.",
     into_drive: "{d} a(z) {n}. út elejétől", max_of_drive: "max. {v}",
-    ev_ACC_On: "Gyújtás be", ev_ACC_Off: "Gyújtás ki", ev_connected: "Csatlakozott",
-    ev_disconnected: "Lecsatlakozott", ev_trackerKicked: "Lecsatlakozott",
     show_day: "Nap megnyitása", show_month: "Hónap megnyitása",
     card_name: "IneTrack utak",
     card_description: "Egy IneTrack tracker útvonala, útjai és statisztikái egy napra, hétre, hónapra vagy évre.",
@@ -741,9 +736,7 @@ const STYLE = `
   .legend i { display: inline-block; width: 14px; height: 4px; border-radius: 2px; vertical-align: middle; margin-right: 3px; }
   .side { display: flex; flex-direction: column; border: 1px solid var(--divider-color); border-radius: 10px; min-height: 0; overflow: hidden; }
   .root.narrow .side { max-height: none; }
-  .tabs { display: flex; border-bottom: 1px solid var(--divider-color); }
-  .tabs button { flex: 1; border: 0; background: none; padding: 8px; cursor: pointer; border-bottom: 2px solid transparent; }
-  .tabs button.on { border-bottom-color: var(--primary-color); color: var(--primary-color); font-weight: 500; }
+  .sidehead { padding: 8px 10px; border-bottom: 1px solid var(--divider-color); font-weight: 500; }
   .sidebody { overflow: auto; flex: 1; min-height: 0; }
   .root.narrow .sidebody { max-height: 520px; }
   table.sum { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -769,9 +762,6 @@ const STYLE = `
   .drv { width: 22px; height: 6px; border-radius: 3px; background: ${MOVING_COLOR}; }
   .empty { padding: 16px; color: var(--secondary-text-color); text-align: center; }
   .hint { padding: 4px 10px 8px; font-size: 12px; color: var(--secondary-text-color); }
-  .ev { display: grid; grid-template-columns: 100px 1fr; gap: 6px; padding: 6px 10px; border-top: 1px solid var(--divider-color); font-size: 13px; cursor: pointer; }
-  .ev:hover { background: var(--secondary-background-color); }
-  .ev .t { color: var(--secondary-text-color); }
   .charts { border: 1px solid var(--divider-color); border-radius: 10px; padding: 6px 8px 4px; }
   .charthead { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--secondary-text-color); }
   .charthead .seg button { padding: 2px 10px; font-size: 12px; }
@@ -790,7 +780,6 @@ class InetrackHistoryView extends HTMLElement {
     this._cache = new Map();
     this._detail = new Map();
     this._loadToken = 0;
-    this._tab = "journal";
     this._chartMode = "speed";
     this._expanded = new Set();
     this._selected = null;
@@ -889,7 +878,7 @@ class InetrackHistoryView extends HTMLElement {
         <div class="main">
           <div class="mapwrap"><div class="map"></div><div class="legend"></div>
             <div class="overlay"><span></span></div><div class="message"></div></div>
-          <div class="side"><div class="tabs"></div><div class="sidebody"></div></div>
+          <div class="side"><div class="sidehead"></div><div class="sidebody"></div></div>
         </div>
         <div class="charts"></div>
       </div>`;
@@ -903,16 +892,12 @@ class InetrackHistoryView extends HTMLElement {
     this.$legend = $(".legend");
     this.$overlay = $(".overlay");
     this.$message = $(".message");
-    this.$tabs = $(".tabs");
+    this.$sidehead = $(".sidehead");
     this.$side = $(".sidebody");
     this.$charts = $(".charts");
     this.$toolbar.addEventListener("click", (ev) => this._onToolbarClick(ev));
     this.$toolbar.addEventListener("change", (ev) => this._onToolbarChange(ev));
     this.$range.addEventListener("click", (ev) => this._onRangeClick(ev));
-    this.$tabs.addEventListener("click", (ev) => {
-      const tab = ev.target.closest("button")?.dataset.tab;
-      if (tab) { this._tab = tab; this._renderSide(); }
-    });
     this.$side.addEventListener("click", (ev) => this._onSideClick(ev));
     this.$charts.addEventListener("click", (ev) => this._onChartsClick(ev));
     this.$charts.addEventListener("mousemove", (ev) => this._onChartMove(ev));
@@ -1233,18 +1218,15 @@ class InetrackHistoryView extends HTMLElement {
       .join("");
   }
 
-  // --- Side panel: journal and events ---
+  // --- Side panel: the journal ---
 
   _renderSide() {
-    const h = this._hass;
-    this.$tabs.innerHTML = ["journal", "events"]
-      .map((tab) => `<button data-tab="${tab}" class="${this._tab === tab ? "on" : ""}">${esc(tr(h, tab))}</button>`)
-      .join("");
+    this.$sidehead.textContent = tr(this._hass, "journal");
     if (!this._data) {
       this.$side.innerHTML = "";
       return;
     }
-    this.$side.innerHTML = this._tab === "events" ? this._eventsHtml() : this._journalHtml();
+    this.$side.innerHTML = this._journalHtml();
     this._markSelection(false);
   }
 
@@ -1371,19 +1353,6 @@ class InetrackHistoryView extends HTMLElement {
       .join("")}</svg>`;
   }
 
-  _eventsHtml() {
-    const h = this._hass;
-    const f = this._fmt;
-    const events = this._data.events || [];
-    if (!events.length) return `<div class="empty">${esc(tr(h, "no_events"))}</div>`;
-    return events
-      .map((e) => {
-        const name = STRINGS[lang(h)][`ev_${e.name}`] || STRINGS.en[`ev_${e.name}`] || e.name;
-        return `<div class="ev" data-t="${e.t}"><span class="t">${esc(f.dateTime(e.t))}</span><span>${esc(name)}${e.message && !/^[01]$/.test(e.message) ? ` · ${esc(e.message)}` : ""}</span></div>`;
-      })
-      .join("");
-  }
-
   _onSideClick(ev) {
     const row = ev.target.closest("[data-seg]");
     if (row) return this._select(Number(row.dataset.seg), { scroll: false });
@@ -1403,10 +1372,7 @@ class InetrackHistoryView extends HTMLElement {
     if (bar) {
       const date = parseIsoDate(bar.dataset.bar);
       this._setPeriod(bar.dataset.month === "1" ? { unit: "month", anchor: date } : { unit: "day", anchor: date });
-      return;
     }
-    const event = ev.target.closest("[data-t]");
-    if (event) this._setHover({ t: Number(event.dataset.t) }, true);
   }
 
   // --- Map drawing ---
