@@ -57,7 +57,13 @@ async def test_position_entities(
 
     assert hass.states.get("sensor.mazda3_new_place").state == "Autószerelő műhely"
     assert hass.states.get("sensor.mazda6_place").state == "Budapest, Fő utca 1"
-    assert _float(hass, "sensor.mazda6_speed") == 42
+    # The API reports knots: 78.3 kn is 145 km/h.
+    speed = hass.states.get("sensor.mazda6_speed")
+    assert float(speed.state) == pytest.approx(145.0, abs=0.1)
+    assert speed.attributes["unit_of_measurement"] == "km/h"
+    assert hass.states.get("device_tracker.mazda6").attributes["speed"] == pytest.approx(
+        145.0, abs=0.1
+    )
     assert _float(hass, "sensor.mazda6_heading") == 335.5
     assert hass.states.get("sensor.mazda6_last_report").state != "unknown"
     assert hass.states.get("binary_sensor.mazda6_moving").state == STATE_ON
@@ -111,6 +117,23 @@ async def test_data_sensors(
     unique_ids = {entry.unique_id for entry in registry.entities.values()}
     for name in ("simiccidnumberpart1", "iokeyvalue", "ibuttonid", "ignition", "gpsspeed"):
         assert not any(uid.endswith(f"extended_{name}") for uid in unique_ids), name
+
+
+@pytest.mark.parametrize(
+    ("knots", "expected"),
+    [(1.5, STATE_OFF), (2.0, STATE_ON)],  # 2.78 km/h vs 3.70 km/h around the 3 km/h threshold
+)
+async def test_moving_threshold_is_in_kmh(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    config_entry: MockConfigEntry,
+    knots: float,
+    expected: str,
+) -> None:
+    """The moving threshold compares km/h, not the API's knots."""
+    mock_client.get_last_reports.side_effect = lambda ids, *_: reports(speed_b=knots)
+    await _setup(hass, config_entry)
+    assert hass.states.get("binary_sensor.mazda6_moving").state == expected
 
 
 async def test_event_binary_sensors(

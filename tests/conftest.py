@@ -35,7 +35,10 @@ def now_ms(offset_s: float = 0) -> int:
 
 
 def report(tracker_id: int, *, speed: float = 0, age_s: float = 20, poi: str | None = None):
-    """A ReportWrapper as returned by GetLastReports(REVERSE_GEOCODE)."""
+    """A ReportWrapper as returned by GetLastReports(REVERSE_GEOCODE).
+
+    ``speed`` is in knots, as the API sends it.
+    """
     created = now_ms(-age_s)
     pois = []
     if poi:
@@ -68,8 +71,8 @@ def report(tracker_id: int, *, speed: float = 0, age_s: float = 20, poi: str | N
     }
 
 
-def reports(speed_b: float = 42) -> list[dict[str, Any]]:
-    """Reports of both trackers."""
+def reports(speed_b: float = 78.3) -> list[dict[str, Any]]:
+    """Reports of both trackers; tracker B drives at 78.3 kn (145 km/h)."""
     return [report(TRACKER_A, poi="Autószerelő műhely"), report(TRACKER_B, speed=speed_b)]
 
 

@@ -15,6 +15,7 @@ from custom_components.inetrack.api import (
     Position,
     TrackerEvent,
     coerce_value,
+    knots_to_kmh,
     ms_to_datetime,
     parse_tracker_ids,
 )
@@ -141,6 +142,15 @@ def test_position_parsing() -> None:
     assert geocoded.place == "Tôň, Fő 1"
     assert geocoded.timestamp.year == 2026
     assert Position.from_report_wrapper({"trackerId": 1, "reportOrNull": None}) is None
+
+
+def test_speed_is_converted_from_knots() -> None:
+    """The API reports knots; positions carry km/h (highway max 78.3 kn = 145 km/h)."""
+    report = {"lat": 47.8, "lng": 17.8, "speed": 78.3, "creationTimestamp": 1794556423000}
+    position = Position.from_report_wrapper({"report": report})
+    assert position.speed == pytest.approx(145.0, abs=0.1)
+    assert knots_to_kmh(10) == pytest.approx(18.52)
+    assert knots_to_kmh(None) is None
 
 
 def test_event_and_values() -> None:
