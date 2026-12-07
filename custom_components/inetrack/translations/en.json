@@ -45,12 +45,14 @@
         "data": {
           "trackers": "Trackers",
           "scan_interval": "Update interval",
+          "driving_scan_interval": "Update interval while driving",
           "address_lookup": "Look up the address of the position",
           "extended_data": "Read tracker data (voltage, odometer, ...)"
         },
         "data_description": {
           "trackers": "One tracker ID or IneTrack link per line. Removing a tracker removes its device.",
-          "scan_interval": "How often to ask IneTrack for new data. Trackers usually report every 30-120 seconds while driving.",
+          "scan_interval": "How often to ask IneTrack for new data while the cars are parked.",
+          "driving_scan_interval": "Used while a car's ignition is on or it is moving, and for 3 minutes after, so the map follows the car closely. Set it equal to the update interval to turn faster updates off.",
           "address_lookup": "Adds the street address IneTrack resolves for the last position.",
           "extended_data": "Creates sensors for the values the trackers send besides the position. Turn off if you only need the position."
         }

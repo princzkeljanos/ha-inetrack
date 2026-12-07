@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 import logging
+import math
 import time
 from typing import Any
 
@@ -13,6 +14,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .api import (
     POSITION_TYPE_POI,
@@ -32,10 +34,12 @@ from .api import (
 from .const import (
     COMMAND_PAUSE,
     CONF_ADDRESS_LOOKUP,
+    CONF_DRIVING_SCAN_INTERVAL,
     CONF_EXTENDED_DATA,
     CONF_SCAN_INTERVAL,
     CONF_TRACKERS,
     DEFAULT_ADDRESS_LOOKUP,
+    DEFAULT_DRIVING_SCAN_INTERVAL,
     DEFAULT_EXTENDED_DATA,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
@@ -45,7 +49,12 @@ from .const import (
     EVENTS_DISCONNECTED,
     EXTENDED_DATA_LOOKBACK,
     EXTENDED_DATA_OVERLAP,
+    FAST_POLL_HOLD,
+    MOVED_DISTANCE,
+    MOVING_MAX_REPORT_AGE,
+    MOVING_SPEED_THRESHOLD,
     PRIVATE_DATA_NAMES,
+    SLOW_COMMAND_MIN_INTERVAL,
     STATE_EVENTS,
     TOLERATED_FAILURES,
 )
@@ -88,6 +97,34 @@ class InetrackDeviceData:
         return event.timestamp if event else None
 
 
+def _distance_m(a: Position, b: Position) -> float:
+    """Great-circle distance between two positions in meters."""
+    lat1, lat2 = math.radians(a.latitude), math.radians(b.latitude)
+    dlat = lat2 - lat1
+    dlng = math.radians(b.longitude - a.longitude)
+    h = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlng / 2) ** 2
+    return 2 * 6_371_000 * math.asin(math.sqrt(h))
+
+
+def _looks_driven(data: InetrackDeviceData, before: Position | None) -> bool:
+    """Whether a tracker shows signs of being driven right now."""
+    position = data.position
+    if position is None or position.timestamp is None:
+        return False
+    # A tracker that stopped reporting is parked, whatever its last events say.
+    if dt_util.utcnow() - position.timestamp > MOVING_MAX_REPORT_AGE:
+        return False
+    if data.ignition:
+        return True
+    if position.speed is not None and position.speed > MOVING_SPEED_THRESHOLD:
+        return True
+    return (
+        before is not None
+        and before.timestamp != position.timestamp
+        and _distance_m(before, position) > MOVED_DISTANCE
+    )
+
+
 def _merge_newest(cache: dict[str, Measurement], name: str, value: Any, stamp: Any) -> None:
     """Store a value unless a newer one is already known."""
     if not name or PRIVATE_DATA_NAMES.search(name):
@@ -108,16 +145,25 @@ class InetrackCoordinator(DataUpdateCoordinator[dict[int, InetrackDeviceData]]):
         self, hass: HomeAssistant, entry: InetrackConfigEntry, client: InetrackApiClient
     ) -> None:
         """Initialize the coordinator."""
+        normal = timedelta(seconds=entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL))
         super().__init__(
             hass,
             _LOGGER,
             config_entry=entry,
             name=DOMAIN,
-            update_interval=timedelta(
-                seconds=entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
-            ),
+            update_interval=normal,
         )
         self.client = client
+        self.normal_interval = normal
+        # Never slower than the normal interval: setting both equal turns fast polling off.
+        self.driving_interval = min(
+            normal,
+            timedelta(
+                seconds=entry.options.get(CONF_DRIVING_SCAN_INTERVAL, DEFAULT_DRIVING_SCAN_INTERVAL)
+            ),
+        )
+        self._fast_until = 0.0
+        self._slow_command_runs: dict[str, float] = {}
         self.trackers: dict[int, Tracker] = {
             int(tracker_id): Tracker(id=int(tracker_id), name=name)
             for tracker_id, name in entry.options.get(CONF_TRACKERS, {}).items()
@@ -155,11 +201,42 @@ class InetrackCoordinator(DataUpdateCoordinator[dict[int, InetrackDeviceData]]):
         self._failures = 0
         return data
 
+    @property
+    def driving_mode(self) -> bool:
+        """Whether a car was driven recently, so positions are polled faster."""
+        return time.monotonic() < self._fast_until
+
+    def _slow_command_due(self, command: str) -> bool:
+        """Events and status data are read every poll, but at most once a minute when fast."""
+        now = time.monotonic()
+        last = self._slow_command_runs.get(command)
+        if (
+            self.driving_mode
+            and last is not None
+            and now - last < SLOW_COMMAND_MIN_INTERVAL.total_seconds()
+        ):
+            return False
+        self._slow_command_runs[command] = now
+        return True
+
+    def _update_polling(
+        self, before: Mapping[int, Position], data: Mapping[int, InetrackDeviceData]
+    ) -> None:
+        """Poll at the driving interval while a car is driven, and a while after."""
+        now = time.monotonic()
+        if any(_looks_driven(item, before.get(tracker_id)) for tracker_id, item in data.items()):
+            self._fast_until = now + FAST_POLL_HOLD.total_seconds()
+        interval = self.driving_interval if now < self._fast_until else self.normal_interval
+        if interval != self.update_interval:
+            _LOGGER.debug("Polling every %s s", interval.total_seconds())
+            self.update_interval = interval
+
     async def _fetch(self) -> dict[int, InetrackDeviceData]:
         ids = list(self.trackers)
         if not ids:
             return {}
 
+        before = dict(self._positions)
         for wrapper in await self._get_reports(ids):
             tracker_id = wrapper.get("trackerId")
             position = Position.from_report_wrapper(wrapper)
@@ -167,9 +244,11 @@ class InetrackCoordinator(DataUpdateCoordinator[dict[int, InetrackDeviceData]]):
                 self._positions[int(tracker_id)] = position
         ids = [tracker_id for tracker_id in ids if tracker_id not in self.rejected]
 
-        events = await self._optional(
-            "GetLastOneDeviceEvents", lambda: self.client.get_last_events(ids, STATE_EVENTS)
-        )
+        events = None
+        if self._slow_command_due("GetLastOneDeviceEvents"):
+            events = await self._optional(
+                "GetLastOneDeviceEvents", lambda: self.client.get_last_events(ids, STATE_EVENTS)
+            )
         for event in events or []:
             known = self._events.setdefault(event.tracker_id, {})
             current = known.get(event.name)
@@ -180,9 +259,11 @@ class InetrackCoordinator(DataUpdateCoordinator[dict[int, InetrackDeviceData]]):
             ):
                 known[event.name] = event
 
-        status = await self._optional(
-            "GetLastOneStatusData", lambda: self.client.get_last_status_data(ids)
-        )
+        status = None
+        if self._slow_command_due("GetLastOneStatusData"):
+            status = await self._optional(
+                "GetLastOneStatusData", lambda: self.client.get_last_status_data(ids)
+            )
         if status is not None:
             self.raw["GetLastOneStatusData"] = status
         for item in status or []:
@@ -201,7 +282,7 @@ class InetrackCoordinator(DataUpdateCoordinator[dict[int, InetrackDeviceData]]):
             for tracker_id in ids:
                 await self._update_extended_data(tracker_id)
 
-        return {
+        data = {
             tracker_id: InetrackDeviceData(
                 tracker=tracker,
                 position=self._positions.get(tracker_id),
@@ -212,6 +293,8 @@ class InetrackCoordinator(DataUpdateCoordinator[dict[int, InetrackDeviceData]]):
             for tracker_id, tracker in self.trackers.items()
             if tracker_id not in self.rejected
         }
+        self._update_polling(before, data)
+        return data
 
     async def _get_reports(self, ids: list[int]) -> list[dict[str, Any]]:
         """Read the last positions, finding out which trackers the key cannot see."""

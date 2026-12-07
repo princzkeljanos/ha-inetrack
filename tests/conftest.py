@@ -76,8 +76,11 @@ def reports(speed_b: float = 78.3) -> list[dict[str, Any]]:
     return [report(TRACKER_A, poi="Autószerelő műhely"), report(TRACKER_B, speed=speed_b)]
 
 
-def events() -> list[TrackerEvent]:
-    """Newest ignition / connection events (A: off + connected, B: on + disconnected)."""
+def events(b_ignition_on: bool = True) -> list[TrackerEvent]:
+    """Newest ignition / connection events (A: off + connected, B: on + disconnected).
+
+    With ``b_ignition_on=False`` tracker B's newest ignition event is ACC_Off.
+    """
 
     def event(tracker_id: int, name: str, age_s: float) -> TrackerEvent:
         stamp = datetime.fromtimestamp(time.time() - age_s, tz=UTC)
@@ -88,7 +91,7 @@ def events() -> list[TrackerEvent]:
         event(TRACKER_A, "ACC_Off", 1800),
         event(TRACKER_A, "connected", 600),
         event(TRACKER_A, "disconnected", 86400),
-        event(TRACKER_B, "ACC_Off", 3600),
+        event(TRACKER_B, "ACC_Off", 3600 if b_ignition_on else 30),
         event(TRACKER_B, "ACC_On", 600),
         event(TRACKER_B, "connected", 900),
         event(TRACKER_B, "trackerKicked", 60),

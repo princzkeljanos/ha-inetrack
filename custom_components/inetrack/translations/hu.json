@@ -45,12 +45,14 @@
         "data": {
           "trackers": "Trackerek",
           "scan_interval": "Frissítési időköz",
+          "driving_scan_interval": "Frissítési időköz vezetés közben",
           "address_lookup": "Cím lekérdezése a pozícióhoz",
           "extended_data": "Tracker adatok olvasása (feszültség, kilométeróra, ...)"
         },
         "data_description": {
           "trackers": "Soronként egy tracker azonosító vagy IneTrack link. Egy tracker törlése az eszközét is törli.",
-          "scan_interval": "Milyen gyakran kérjen új adatot az IneTrack-től. Vezetés közben a trackerek általában 30-120 másodpercenként jelentenek.",
+          "scan_interval": "Milyen gyakran kérjen új adatot az IneTrack-től, amíg az autók parkolnak.",
+          "driving_scan_interval": "Akkor használja, amikor egy autóban be van kapcsolva a gyújtás vagy mozog, és utána még 3 percig, így a térkép szorosan követi az autót. Állítsd egyenlőre a frissítési időközzel, hogy kikapcsold a gyorsabb frissítést.",
           "address_lookup": "Hozzáadja az utcacímet, amit az IneTrack az utolsó pozícióhoz rendel.",
           "extended_data": "Szenzorokat hoz létre a trackerek által a pozíción kívül küldött értékekhez. Kapcsold ki, ha csak a pozíció kell."
         }
