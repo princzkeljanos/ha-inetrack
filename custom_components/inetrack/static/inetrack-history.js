@@ -57,7 +57,7 @@ const STRINGS = {
     no_events: "No events in this period.", error: "Could not load the trips: {e}",
     map_unavailable: "The Home Assistant map could not be loaded, so the route cannot be shown.",
     tracker: "Tracker", no_trackers: "No IneTrack trackers found. Set up the IneTrack integration first.",
-    into_drive: "{d} into drive {n}",
+    into_drive: "{d} into drive {n}", max_of_drive: "max {v}",
     ev_ACC_On: "Ignition on", ev_ACC_Off: "Ignition off", ev_connected: "Connected",
     ev_disconnected: "Disconnected", ev_trackerKicked: "Disconnected",
     show_day: "Open this day", show_month: "Open this month",
@@ -93,7 +93,7 @@ const STRINGS = {
     error: "Nem sikerült betölteni az utakat: {e}",
     map_unavailable: "A Home Assistant térképe nem tölthető be, ezért az útvonal nem jeleníthető meg.",
     tracker: "Tracker", no_trackers: "Nincs IneTrack tracker. Előbb állítsd be az IneTrack integrációt.",
-    into_drive: "{d} a(z) {n}. út elejétől",
+    into_drive: "{d} a(z) {n}. út elejétől", max_of_drive: "max. {v}",
     ev_ACC_On: "Gyújtás be", ev_ACC_Off: "Gyújtás ki", ev_connected: "Csatlakozott",
     ev_disconnected: "Lecsatlakozott", ev_trackerKicked: "Lecsatlakozott",
     show_day: "Nap megnyitása", show_month: "Hónap megnyitása",
@@ -1288,6 +1288,14 @@ class InetrackHistoryView extends HTMLElement {
     return html;
   }
 
+  /** " · 23 km/h (max 43 km/h)": a drive's average speed, with its top speed in brackets. */
+  _driveSpeeds(seg) {
+    const f = this._fmt;
+    if (seg.avg_kmh == null) return "";
+    const max = seg.max_kmh != null ? ` (${tr(this._hass, "max_of_drive", { v: f.speed(seg.max_kmh) })})` : "";
+    return ` · ${f.speed(seg.avg_kmh)}${max}`;
+  }
+
   _rowHtml(seg, dayStart, dayEnd) {
     const h = this._hass;
     const f = this._fmt;
@@ -1305,7 +1313,7 @@ class InetrackHistoryView extends HTMLElement {
     const note = notes.join(" · ");
     return `<div class="row" data-seg="${seg.id}" title="${esc(name)}">
       ${icon}<div>${esc(f.time(start))}</div>
-      <div><div>${esc(f.duration((end - start) / 1000))}${seg.kind === "drive" && seg.avg_kmh != null ? ` · ${esc(f.speed(seg.avg_kmh))}` : ""}</div>${place}</div>
+      <div><div>${esc(f.duration((end - start) / 1000))}${seg.kind === "drive" ? esc(this._driveSpeeds(seg)) : ""}</div>${place}</div>
       <div class="right">${esc(right)}</div>
       ${note ? `<div class="note">${esc(note)}</div>` : ""}</div>`;
   }
