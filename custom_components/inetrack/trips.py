@@ -239,6 +239,17 @@ def merge_seams(segments: list[TripSegment], seams: set[int]) -> list[TripSegmen
     return merged
 
 
+def _before_first_report(segment: TripSegment, window_start: int) -> bool:
+    """Whether a segment is IneTrack's filler for the time before a tracker's first report.
+
+    A real stop that began before the requested window comes back whole, with its
+    real start. When the tracker has no earlier data at all, IneTrack instead
+    reports a stop starting exactly at the window start (and at a made-up place):
+    that time has no data rather than being a stop.
+    """
+    return segment.kind == "stop" and segment.start == window_start
+
+
 async def async_fetch_trips(
     client: InetrackApiClient,
     cache: TripCache,
@@ -288,9 +299,17 @@ async def async_fetch_trips(
         )
         return [event for event in found if event.name not in NOISE_EVENTS]
 
-    journal_windows = (
-        [(start, end)] if end - start <= SINGLE_JOURNAL_MAX else month_chunks(start, end)
-    )
+    # IneTrack stretches the current stop hours into the future; a journal that
+    # reaches into tomorrow would count that phantom part as one more stop.
+    tz = start.tzinfo
+    journal_end = min(end, _midnight(now.astimezone(tz).date() + timedelta(days=1), tz))
+    journal_windows: list[tuple[datetime, datetime]] = []
+    if start < journal_end:
+        journal_windows = (
+            [(start, journal_end)]
+            if journal_end - start <= SINGLE_JOURNAL_MAX
+            else month_chunks(start, journal_end)
+        )
     weeks = [week for week in week_chunks(start, end) if week[0] < now]
     results = await asyncio.gather(
         asyncio.gather(*(journal(a, b) for a, b in journal_windows)),
@@ -303,6 +322,18 @@ async def async_fetch_trips(
     days = [day for part in journals for day in part[1]]
     seams = {_ms(b) for _a, b in weeks[:-1]}
     all_segments = merge_seams([s for week in weekly for s in week], seams)
+    if weeks and all_segments and _before_first_report(all_segments[0], _ms(weeks[0][0])):
+        filler_end = all_segments[0].end
+        all_segments = all_segments[1:]
+        # The journal counts that filler as a stop on every day it touches.
+        touched = [day.start < filler_end for day in days]
+        days = [
+            replace(day, stats=replace(day.stats, stops=max(0, (day.stats.stops or 0) - 1)))
+            if hit
+            else day
+            for day, hit in zip(days, touched, strict=True)
+        ]
+        total = replace(total, stops=max(0, (total.stops or 0) - sum(touched)))
     start_ms, end_ms = _ms(start), _ms(end)
     in_range = [s for s in all_segments if s.start < end_ms and s.end > start_ms]
     return TripData(total=total, days=days, segments=in_range, events=found_events)
@@ -374,22 +405,31 @@ def simplify_routes(routes: list[list[RoutePoint]], max_points: int) -> list[lis
 
 
 def speed_series(
-    segments: list[TripSegment], start_ms: int, end_ms: int, buckets: int = SERIES_BUCKETS
+    segments: list[TripSegment],
+    start_ms: int,
+    end_ms: int,
+    buckets: int = SERIES_BUCKETS,
+    *,
+    visible_end: int | None = None,
 ) -> dict[str, list[Any]]:
     """Min/max speed and average altitude per time bucket for the speed chart.
 
     Buckets inside a stop read 0 km/h; buckets with no data at all are null, so
-    the chart shows gaps where the tracker was silent.
+    the chart shows gaps where the tracker was silent. Nothing is drawn after
+    ``visible_end`` (now), even if the current stop is reported to last longer.
     """
     width = max(1, (end_ms - start_ms) / buckets)
     low: list[float | None] = [None] * buckets
     high: list[float | None] = [None] * buckets
     alt_sum = [0.0] * buckets
     alt_count = [0] * buckets
+    stop_until = end_ms if visible_end is None else min(end_ms, visible_end)
     for segment in segments:
         if segment.kind == "stop":
+            if segment.start >= stop_until or segment.end <= start_ms:
+                continue
             first = max(0, int((segment.start - start_ms) / width))
-            last = min(buckets - 1, int((segment.end - start_ms) / width))
+            last = min(buckets - 1, int((min(segment.end, stop_until) - 1 - start_ms) / width))
             for index in range(first, last + 1):
                 low[index] = 0.0 if low[index] is None else min(low[index], 0.0)
                 high[index] = 0.0 if high[index] is None else high[index]
@@ -422,7 +462,7 @@ def _stats_dict(total: TripStats) -> dict[str, Any]:
     return {
         "distance_km": round(total.distance_km, 2),
         "drive_s": round(total.drive_s),
-        "avg_kmh": _round(total.avg_kmh, 1),
+        "avg_kmh": _round(total.avg_kmh, 2),  # the IneTrack apps show 2 decimals
         "stops": total.stops,
         "drives": total.drives,
     }
@@ -442,8 +482,8 @@ def build_response(
 
     Times are epoch milliseconds, distances km, speeds km/h, durations seconds.
     """
-    start_ms, end_ms = _ms(start), _ms(end)
-    visible_end = min(end_ms, _ms(now))
+    start_ms, end_ms, now_ms = _ms(start), _ms(end), _ms(now)
+    visible_end = min(end_ms, now_ms)
     drives = [s for s in data.segments if s.kind == "drive"]
     stops = [s for s in data.segments if s.kind == "stop"]
 
@@ -457,7 +497,9 @@ def build_response(
                 "kind": segment.kind,
                 "number": numbers[segment.kind],
                 "start": segment.start,
-                "end": segment.end,
+                # IneTrack stretches the current segment hours into the future.
+                "end": min(segment.end, now_ms),
+                "ongoing": segment.end > now_ms,
                 "estimated": segment.estimated,
                 "distance_km": round(segment.distance_km, 2),
                 "avg_kmh": _round(segment.avg_kmh, 1) if segment.kind == "drive" else None,
@@ -466,7 +508,7 @@ def build_response(
                 "to": segment.end_point,
                 "place": segment.place,
                 "continues_before": segment.start < start_ms,
-                "continues_after": segment.end > end_ms,
+                "continues_after": min(segment.end, now_ms) > end_ms,
             }
         )
 
@@ -490,7 +532,9 @@ def build_response(
     response: dict[str, Any] = {
         "stats": stats,
         "days": [
-            {"start": day.start, "end": day.end} | _stats_dict(day.stats) for day in data.days
+            {"start": day.start, "end": day.end} | _stats_dict(day.stats)
+            for day in data.days
+            if day.start <= now_ms  # no empty days from the future
         ],
         "segments": segments_out,
     }
@@ -514,7 +558,7 @@ def build_response(
             }
             for segment_id, points in zip(drive_ids, routes, strict=True)
         ]
-        response["series"] = speed_series(data.segments, start_ms, end_ms)
+        response["series"] = speed_series(data.segments, start_ms, end_ms, visible_end=visible_end)
     if include_events:
         response["events"] = [
             {"t": _ms(event.timestamp), "name": event.name, "message": event.message}

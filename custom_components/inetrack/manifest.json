@@ -1,6 +1,7 @@
 {
   "domain": "inetrack",
   "name": "IneTrack",
+  "after_dependencies": ["frontend", "http", "panel_custom"],
   "categories": ["vehicles_transport.cars_evs", "presence_location.trackers"],
   "codeowners": ["@princzkeljanos"],
   "config_flow": true,
@@ -10,5 +11,5 @@
   "issue_tracker": "https://github.com/princzkeljanos/ha-inetrack/issues",
   "loggers": ["custom_components.inetrack"],
   "requirements": [],
-  "version": "0.1.1"
+  "version": "0.2.0"
 }

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from freezegun.api import FrozenDateTimeFactory
+from homeassistant.components import frontend
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, EntityCategory
 from homeassistant.core import HomeAssistant
@@ -348,6 +349,55 @@ async def test_unload(
     await _setup(hass, config_entry)
     assert await hass.config_entries.async_unload(config_entry.entry_id)
     assert config_entry.state is ConfigEntryState.NOT_LOADED
+
+
+async def test_frontend_card_and_panel(
+    hass: HomeAssistant, mock_client: MagicMock, config_entry: MockConfigEntry
+) -> None:
+    """The history code is served once and the sidebar panel lives with the entries."""
+    hass.config.components.add("frontend")
+    hass.http = MagicMock(async_register_static_paths=AsyncMock())
+    panels: dict = {}
+    hass.data[frontend.DATA_PANELS] = panels
+
+    async def register_panel(_hass: HomeAssistant, **kwargs: object) -> None:
+        panels[kwargs["frontend_url_path"]] = kwargs
+
+    def remove(_hass: HomeAssistant, path: str, **_kwargs: object) -> None:
+        panels.pop(path, None)
+
+    with (
+        patch("custom_components.inetrack.frontend.add_extra_js_url") as add_js,
+        patch(
+            "custom_components.inetrack.panel_custom.async_register_panel",
+            side_effect=register_panel,
+        ) as add_panel,
+        patch(
+            "custom_components.inetrack.frontend.async_remove_panel", side_effect=remove
+        ) as remove_panel,
+    ):
+        await _setup(hass, config_entry)
+        (static,) = hass.http.async_register_static_paths.call_args.args[0]
+        assert static.url_path == "/inetrack_static"
+        assert static.path.endswith("static")
+        url = add_js.call_args.args[1]
+        assert url.startswith("/inetrack_static/inetrack-history.js?v=")
+        add_panel.assert_called_once()
+        assert panels["inetrack"]["module_url"] == url
+        assert panels["inetrack"]["webcomponent_name"] == "inetrack-panel"
+        assert panels["inetrack"]["require_admin"] is False
+
+        # The served code and dashboard module are registered only once (at startup);
+        # the panel goes with the last entry and comes back with it.
+        await hass.config_entries.async_reload(config_entry.entry_id)
+        await hass.async_block_till_done()
+        assert hass.http.async_register_static_paths.call_count == 1
+        assert add_js.call_count == 1
+        assert add_panel.call_count == 2
+        assert "inetrack" in panels
+        assert await hass.config_entries.async_unload(config_entry.entry_id)
+        remove_panel.assert_called_with(hass, "inetrack", warn_if_unknown=False)
+        assert "inetrack" not in panels
 
 
 async def test_diagnostics_are_redacted(

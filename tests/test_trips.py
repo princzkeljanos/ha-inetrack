@@ -257,6 +257,39 @@ def test_build_response() -> None:
     assert "route" not in lean and "series" not in lean and "events" not in lean
 
 
+def test_build_response_ends_the_current_stop_now() -> None:
+    """IneTrack reports the current stop lasting until tomorrow: it ends now instead."""
+    day = ms(2026, 12, 7)
+    now = datetime(2026, 12, 7, 15, tzinfo=TZ)
+    stats = TripStats(distance_km=5.0, drive_s=600, stops=1, drives=1)
+    data = TripData(
+        total=stats,
+        days=[
+            JournalDay(start=day, end=ms(2026, 12, 8) - 1, stats=stats),
+            JournalDay(start=ms(2026, 12, 8), end=ms(2026, 12, 9) - 1, stats=TripStats()),
+        ],
+        segments=[
+            drive(ms(2026, 12, 7, 7), 10, 5.0, points=5, kmh=40),
+            stop(ms(2026, 12, 7, 7) + 600_000, ms(2026, 12, 8, 3)),
+        ],
+    )
+    response = build_response(
+        data,
+        start=datetime(2026, 12, 7, tzinfo=TZ),
+        end=datetime(2026, 12, 14, tzinfo=TZ),
+        now=now,
+    )
+    drive_out, current = response["segments"]
+    assert current["end"] == ms(2026, 12, 7, 15) and current["ongoing"] is True
+    assert current["continues_after"] is False
+    assert drive_out["ongoing"] is False
+    assert [d["start"] for d in response["days"]] == [day]  # no empty day from the future
+    assert response["stats"]["stop_s"] == 8 * 3600 - 600
+    series = response["series"]
+    later = [v for t, v in zip(series["t"], series["max"], strict=True) if t > ms(2026, 12, 7, 16)]
+    assert later and all(v is None for v in later)
+
+
 # --- Fetching -----------------------------------------------------------------------------
 
 
@@ -345,20 +378,73 @@ async def test_fetch_current_week_reads_until_now() -> None:
     """The current week is read up to now and only cached briefly; future weeks are skipped."""
     client, cache = fake_client(), TripCache()
     now = datetime(2026, 12, 9, 15, tzinfo=TZ)
+    kwargs = {"tracker_id": 1, "now": now, "time_zone": "Europe/Budapest", "include_events": False}
     await async_fetch_trips(
         client,
         cache,
-        tracker_id=1,
         start=datetime(2026, 12, 1, tzinfo=TZ),
         end=datetime(2027, 1, 1, tzinfo=TZ),
-        now=now,
-        time_zone="Europe/Budapest",
-        include_events=False,
+        **kwargs,
     )
     calls = client.get_segments.call_args_list
     assert [c.args[1] for c in calls] == [ms(2026, 11, 30), ms(2026, 12, 7)]
     assert calls[-1].args[2] == int(now.timestamp() * 1000) - 1
     client.get_events.assert_not_called()
+    # The journal stops at the end of today (no phantom stop "until tomorrow").
+    client.get_journal.assert_called_once_with(
+        1, ms(2026, 12, 1), ms(2026, 12, 10) - 1, "Europe/Budapest"
+    )
+
+    # Nothing to ask the journal about a period that has not started yet.
+    data = await async_fetch_trips(
+        client,
+        cache,
+        start=datetime(2026, 12, 10, tzinfo=TZ),
+        end=datetime(2026, 12, 11, tzinfo=TZ),
+        **kwargs,
+    )
+    assert client.get_journal.call_count == 1
+    assert data.total.distance_km == 0 and data.days == [] and data.segments == []
+
+
+async def test_fetch_drops_filler_before_the_first_report() -> None:
+    """The stop IneTrack makes up for the time before a tracker's first report is no data."""
+    week, first_drive = ms(2026, 8, 24), ms(2026, 8, 26, 12)
+    kwargs = {
+        "tracker_id": 1,
+        "start": datetime(2026, 8, 24, tzinfo=TZ),
+        "end": datetime(2026, 8, 31, tzinfo=TZ),
+        "now": datetime(2026, 12, 9, tzinfo=TZ),
+        "time_zone": "Europe/Budapest",
+        "include_events": False,
+    }
+    day = 86_400_000
+    client = fake_client()
+    client.get_journal = AsyncMock(
+        return_value=(
+            TripStats(distance_km=5, drive_s=600, stops=4, drives=1),
+            [  # one filler "stop" a day until the first report, as IneTrack counts it
+                JournalDay(start=week, end=week + day - 1, stats=TripStats(stops=1)),
+                JournalDay(start=week + day, end=week + 2 * day - 1, stats=TripStats(stops=1)),
+                JournalDay(start=week + 2 * day, end=week + 3 * day - 1, stats=TripStats(stops=2)),
+            ],
+        )
+    )
+    client.get_segments = AsyncMock(
+        return_value=[stop(week, first_drive), drive(first_drive, 10, 5)]
+    )
+    data = await async_fetch_trips(client, TripCache(), **kwargs)
+    assert [s.kind for s in data.segments] == ["drive"]
+    assert data.total.stops == 1
+    assert [d.stats.stops for d in data.days] == [0, 0, 1]
+
+    # A stop that really began before the window comes back whole and stays.
+    client.get_segments = AsyncMock(
+        return_value=[stop(week - 3_600_000, first_drive), drive(first_drive, 10, 5)]
+    )
+    data = await async_fetch_trips(client, TripCache(), **kwargs)
+    assert [s.kind for s in data.segments] == ["stop", "drive"]
+    assert data.total.stops == 4
 
 
 # --- The action ---------------------------------------------------------------------------
