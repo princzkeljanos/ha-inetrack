@@ -230,7 +230,8 @@ privately per [SECURITY.md](SECURITY.md).
 - `python scripts/probe_api.py <tracker IDs>` shows what the API returns for your account
   (redacted, written to the git-ignored `probe-output.json`); add `--trips` for a summary of
   the last 7 days of trips.
-- Tests: `pip install -r requirements_test.txt`, then `pytest` (Python 3.14).
+- Tests: install as described in [CONTRIBUTING.md](CONTRIBUTING.md#development-setup), then
+  run `pytest` (Python 3.14).
 
 ### IneTrack API notes
 
