@@ -57,5 +57,10 @@
         }
       }
     }
+  },
+  "services": {
+    "get_trips": {
+      "service": "mdi:map-marker-path"
+    }
   }
 }

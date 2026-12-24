@@ -34,6 +34,12 @@ jobs:
         with:
           python-version: "3.14"
       - run: pip install -r requirements_test.txt
+      # pip ignores the versions Home Assistant pins for its indirect dependencies,
+      # so a new release of one of them can break the tests. Apply those pins.
+      - name: Apply Home Assistant's package constraints
+        run: |
+          constraints=$(python -c "import pathlib, homeassistant; print(pathlib.Path(homeassistant.__file__).parent / 'package_constraints.txt')")
+          pip install -r requirements_test.txt -c "$constraints"
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest -q

@@ -18,6 +18,7 @@ from custom_components.inetrack.api import (
 )
 from custom_components.inetrack.const import (
     CONF_ADDRESS_LOOKUP,
+    CONF_DRIVING_SCAN_INTERVAL,
     CONF_EXTENDED_DATA,
     CONF_SCAN_INTERVAL,
     CONF_TRACKERS,
@@ -181,6 +182,7 @@ async def test_options_flow(
         {
             CONF_TRACKERS: str(TRACKER_A),
             CONF_SCAN_INTERVAL: 120.0,
+            CONF_DRIVING_SCAN_INTERVAL: 20.0,
             CONF_ADDRESS_LOOKUP: False,
             CONF_EXTENDED_DATA: False,
         },
@@ -193,12 +195,15 @@ async def test_options_flow(
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert config_entry.options == {
         CONF_SCAN_INTERVAL: 120,
+        CONF_DRIVING_SCAN_INTERVAL: 20,
         CONF_ADDRESS_LOOKUP: False,
         CONF_EXTENDED_DATA: False,
         CONF_TRACKERS: {str(TRACKER_A): "Red Mazda"},
     }
     coordinator = config_entry.runtime_data
+    # The remaining car is parked, so the normal interval is used.
     assert coordinator.update_interval.total_seconds() == 120
+    assert coordinator.driving_interval.total_seconds() == 20
     assert list(coordinator.trackers) == [TRACKER_A]
     mock_client.get_last_reports.assert_called_with([TRACKER_A], "POSITION")
     # Renaming changes the device name; entity IDs stay as they were.

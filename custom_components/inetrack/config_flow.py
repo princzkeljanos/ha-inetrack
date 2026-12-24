@@ -32,14 +32,18 @@ from .api import (
 )
 from .const import (
     CONF_ADDRESS_LOOKUP,
+    CONF_DRIVING_SCAN_INTERVAL,
     CONF_EXTENDED_DATA,
     CONF_SCAN_INTERVAL,
     CONF_TRACKERS,
     DEFAULT_ADDRESS_LOOKUP,
+    DEFAULT_DRIVING_SCAN_INTERVAL,
     DEFAULT_EXTENDED_DATA,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    MAX_DRIVING_SCAN_INTERVAL,
     MAX_SCAN_INTERVAL,
+    MIN_DRIVING_SCAN_INTERVAL,
     MIN_SCAN_INTERVAL,
     WEB_APP_URL,
 )
@@ -256,6 +260,7 @@ class InetrackOptionsFlow(OptionsFlow):
                 self._tracker_ids = tracker_ids
                 self._options = {
                     CONF_SCAN_INTERVAL: int(user_input[CONF_SCAN_INTERVAL]),
+                    CONF_DRIVING_SCAN_INTERVAL: int(user_input[CONF_DRIVING_SCAN_INTERVAL]),
                     CONF_ADDRESS_LOOKUP: user_input[CONF_ADDRESS_LOOKUP],
                     CONF_EXTENDED_DATA: user_input[CONF_EXTENDED_DATA],
                 }
@@ -273,6 +278,15 @@ class InetrackOptionsFlow(OptionsFlow):
                         mode=NumberSelectorMode.BOX,
                     )
                 ),
+                vol.Required(CONF_DRIVING_SCAN_INTERVAL): NumberSelector(
+                    NumberSelectorConfig(
+                        min=MIN_DRIVING_SCAN_INTERVAL,
+                        max=MAX_DRIVING_SCAN_INTERVAL,
+                        step=1,
+                        unit_of_measurement="s",
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
                 vol.Required(CONF_ADDRESS_LOOKUP): BooleanSelector(),
                 vol.Required(CONF_EXTENDED_DATA): BooleanSelector(),
             }
@@ -280,6 +294,9 @@ class InetrackOptionsFlow(OptionsFlow):
         suggested = {
             CONF_TRACKERS: "\n".join(options.get(CONF_TRACKERS, {})),
             CONF_SCAN_INTERVAL: options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
+            CONF_DRIVING_SCAN_INTERVAL: options.get(
+                CONF_DRIVING_SCAN_INTERVAL, DEFAULT_DRIVING_SCAN_INTERVAL
+            ),
             CONF_ADDRESS_LOOKUP: options.get(CONF_ADDRESS_LOOKUP, DEFAULT_ADDRESS_LOOKUP),
             CONF_EXTENDED_DATA: options.get(CONF_EXTENDED_DATA, DEFAULT_EXTENDED_DATA),
         }

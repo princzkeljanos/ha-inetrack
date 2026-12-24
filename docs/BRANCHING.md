@@ -39,9 +39,13 @@ Recommended settings for `main`:
 ### Releases
 
 - Releases are cut from `main`.
-- Bump `"version"` in `custom_components/inetrack/manifest.json` (semver).
+- Bump the version (semver) in `custom_components/inetrack/manifest.json` and, to the same
+  value, `VERSION` in `custom_components/inetrack/static/inetrack-history.js`.
 - Tag `vMAJOR.MINOR.PATCH` (e.g. `v0.2.0`) and publish a GitHub release; HACS/Marketplace
   shows the newest releases as installable versions.
+- Betas can be published from the pull request's branch as GitHub **pre-releases**
+  (`v0.3.0b1`, `v0.3.0b2`, ...), for testing in Home Assistant before the merge. See
+  [GETTING_STARTED.md](GETTING_STARTED.md#betas-pre-releases).
 
 ### Versioning
 

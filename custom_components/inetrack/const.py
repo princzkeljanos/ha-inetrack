@@ -13,12 +13,22 @@ WEB_APP_URL: Final = "https://app.inetrack.com/"
 # Options
 CONF_TRACKERS: Final = "trackers"  # {"100001": "Mazda6", ...}
 CONF_SCAN_INTERVAL: Final = "scan_interval"
+CONF_DRIVING_SCAN_INTERVAL: Final = "driving_scan_interval"
 CONF_ADDRESS_LOOKUP: Final = "address_lookup"
 CONF_EXTENDED_DATA: Final = "extended_data"
 
 DEFAULT_SCAN_INTERVAL: Final = 60  # seconds
 MIN_SCAN_INTERVAL: Final = 30
 MAX_SCAN_INTERVAL: Final = 3600
+DEFAULT_DRIVING_SCAN_INTERVAL: Final = 15  # seconds, while a car is being driven
+MIN_DRIVING_SCAN_INTERVAL: Final = 10
+MAX_DRIVING_SCAN_INTERVAL: Final = 300
+# Keep polling fast this long after the last sign of driving.
+FAST_POLL_HOLD: Final = timedelta(minutes=3)
+# While polling fast, events and status data are still read at most this often.
+SLOW_COMMAND_MIN_INTERVAL: Final = timedelta(seconds=60)
+# A position change larger than this (meters) between polls counts as driving.
+MOVED_DISTANCE: Final = 100
 DEFAULT_ADDRESS_LOOKUP: Final = True
 DEFAULT_EXTENDED_DATA: Final = True
 

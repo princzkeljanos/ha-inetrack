@@ -45,12 +45,14 @@
         "data": {
           "trackers": "Trackers",
           "scan_interval": "Update interval",
+          "driving_scan_interval": "Update interval while driving",
           "address_lookup": "Look up the address of the position",
           "extended_data": "Read tracker data (voltage, odometer, ...)"
         },
         "data_description": {
           "trackers": "One tracker ID or IneTrack link per line. Removing a tracker removes its device.",
-          "scan_interval": "How often to ask IneTrack for new data. Trackers usually report every 30-120 seconds while driving.",
+          "scan_interval": "How often to ask IneTrack for new data while the cars are parked.",
+          "driving_scan_interval": "Used while a car's ignition is on or it is moving, and for 3 minutes after, so the map follows the car closely. Set it equal to the update interval to turn faster updates off.",
           "address_lookup": "Adds the street address IneTrack resolves for the last position.",
           "extended_data": "Creates sensors for the values the trackers send besides the position. Turn off if you only need the position."
         }
@@ -126,6 +128,88 @@
       "connected": {
         "name": "Connected"
       }
+    }
+  },
+  "services": {
+    "get_trips": {
+      "name": "Get trips",
+      "description": "Returns the drives, stops, statistics and route of a tracker for a period, as shown in the IneTrack apps.",
+      "fields": {
+        "device_id": {
+          "name": "Tracker",
+          "description": "The tracker's device. Give this or the entity."
+        },
+        "entity_id": {
+          "name": "Tracker entity",
+          "description": "The tracker's device tracker entity. Give this or the device."
+        },
+        "period": {
+          "name": "Period",
+          "description": "A named period in Home Assistant's time zone (weeks start on Monday). Give this or start and end."
+        },
+        "start": {
+          "name": "Start",
+          "description": "Start of the period."
+        },
+        "end": {
+          "name": "End",
+          "description": "End of the period (exclusive). At most 366 days after the start."
+        },
+        "include_route": {
+          "name": "Include route",
+          "description": "Return the route points of the drives and the speed chart data."
+        },
+        "include_events": {
+          "name": "Include events",
+          "description": "Return the tracker's events (ignition, connection, ...)."
+        },
+        "max_points": {
+          "name": "Maximum route points",
+          "description": "The route is simplified to at most this many points."
+        }
+      }
+    }
+  },
+  "selector": {
+    "period": {
+      "options": {
+        "today": "Today",
+        "yesterday": "Yesterday",
+        "this_week": "This week",
+        "last_week": "Last week",
+        "this_month": "This month",
+        "last_month": "Last month",
+        "this_year": "This year",
+        "last_year": "Last year",
+        "last_7_days": "Last 7 days",
+        "last_30_days": "Last 30 days"
+      }
+    }
+  },
+  "exceptions": {
+    "unknown_device": {
+      "message": "No IneTrack tracker belongs to device {device_id}."
+    },
+    "unknown_entity": {
+      "message": "{entity_id} is not an IneTrack tracker entity."
+    },
+    "not_loaded": {
+      "message": "The IneTrack integration of this tracker is not loaded."
+    },
+    "period_or_range": {
+      "message": "Give either a period or both a start and an end."
+    },
+    "end_before_start": {
+      "message": "The end must be after the start."
+    },
+    "range_too_long": {
+      "message": "The period can be at most 366 days long."
+    },
+    "auth_failed": {
+      "message": "IneTrack rejected the API key."
+    },
+    "api_error": {
+      "message": "IneTrack did not return the trips: {error}"
     }
   }
 }
