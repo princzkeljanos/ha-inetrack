@@ -20,6 +20,8 @@ python -m venv .venv
 # Windows:        .venv\Scripts\activate
 # Linux / macOS:  source .venv/bin/activate
 pip install -r requirements_test.txt aiohttp
+# Again, with the versions Home Assistant pins (bash or PowerShell); without them the tests can fail
+pip install -r requirements_test.txt aiohttp -c "$(python -c "import pathlib, homeassistant; print(pathlib.Path(homeassistant.__file__).parent / 'package_constraints.txt')")"
 ```
 
 Run the checks the same way CI does:

@@ -136,6 +136,8 @@ the `integration` list.
 python -m venv .venv
 .venv/Scripts/activate            # Windows (on Linux/macOS: source .venv/bin/activate)
 pip install -r requirements_test.txt aiohttp
+# Again, with the versions Home Assistant pins (bash or PowerShell); without them the tests can fail
+pip install -r requirements_test.txt aiohttp -c "$(python -c "import pathlib, homeassistant; print(pathlib.Path(homeassistant.__file__).parent / 'package_constraints.txt')")"
 python scripts/probe_api.py 100001 100002   # see what the API returns (redacted)
 ruff check . && ruff format .
 pytest                            # use Python 3.14 (older versions get an old HA)
